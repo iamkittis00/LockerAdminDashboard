@@ -4,6 +4,7 @@
 ตอบเฉพาะ query ที่ main.py ใช้จริงเท่านั้น ถ้ามี query ใหม่เข้ามาแล้วไม่รู้จัก
 จะ raise ทันที — ตั้งใจให้พังเสียงดัง จะได้รู้ว่าโค้ดเปลี่ยนแล้วเทสต์ตามไม่ทัน
 """
+import copy
 
 
 def _norm(sql):
@@ -57,6 +58,8 @@ class FakeDB:
         self.lockers = []
         self.stations = []
         self.transactions = []
+        self.user_stations = []
+        self.fail_next_insert_user_stations = False
         self.settings = {"max_deposit_days": "1"}
         self.connect_fails = False   # จำลอง DB ล่ม
         self._next_user_id = 100
@@ -77,6 +80,13 @@ class FakeDB:
             "created_at": kw.get("created_at", "2026-01-01 00:00:00"),
         }
         self.users.append(row)
+        if row["role"] == "admin":
+            stations = kw.get("stations")
+            if stations is None:
+                stations = [row["station_id"]] if row["station_id"] is not None else []
+            for station_id in stations:
+                self.user_stations.append({"user_id": row["user_id"], "station_id": station_id,
+                                           "created_at": row["created_at"]})
         return row
 
     def add_locker(self, **kw):
@@ -133,15 +143,27 @@ class FakeConnection:
         self.closed = False
         self.commits = 0
         self.rollbacks = 0
+        self.in_transaction = False
+        self._snapshot = None
 
     def cursor(self, dictionary=False):
         return FakeCursor(self.db, dictionary)
 
+    def start_transaction(self):
+        self.in_transaction = True
+        self._snapshot = (copy.deepcopy(self.db.users), copy.deepcopy(self.db.user_stations))
+
     def commit(self):
         self.commits += 1
+        self.in_transaction = False
+        self._snapshot = None
 
     def rollback(self):
         self.rollbacks += 1
+        if self._snapshot is not None:
+            self.db.users, self.db.user_stations = self._snapshot
+        self.in_transaction = False
+        self._snapshot = None
 
     def close(self):
         self.closed = True
@@ -205,12 +227,14 @@ class FakeCursor:
             self._rows = _project(q, [u for u in self.db.users
                                      if u["station_id"] == p[0] and u["role"] == p[1]])
             return
-        if "COUNT(*) AS staff_count" in q:
+        if ("COUNT(*) AS staff_count FROM user_stations us JOIN users u ON u.user_id = us.user_id "
+                "WHERE us.station_id IN") in q:
             ids, role = p[:-1], p[-1]
             counts = {}
-            for u in self.db.users:
-                if u["station_id"] in ids and u["role"] == role and u["is_active"] == 1:
-                    counts[u["station_id"]] = counts.get(u["station_id"], 0) + 1
+            for m in self.db.user_stations:
+                u = self.db.find_user(user_id=m["user_id"])
+                if m["station_id"] in ids and u and u["role"] == role and u["is_active"] == 1:
+                    counts[m["station_id"]] = counts.get(m["station_id"], 0) + 1
             self._rows = [{"station_id": k, "staff_count": v} for k, v in counts.items()]
             return
         if "INSERT INTO users" in q:
@@ -244,6 +268,17 @@ class FakeCursor:
                              if not (u["user_id"] == p[0] and u["role"] == p[1])]
             return
 
+        # ---------- user_stations ----------
+        if ("FROM user_stations us JOIN stations s ON s.station_id = us.station_id "
+                "WHERE us.user_id=%s ORDER BY us.station_id ASC") in q:
+            rows = []
+            for m in sorted(self.db.user_stations, key=lambda m: m["station_id"]):
+                st = next((s for s in self.db.stations if s["station_id"] == m["station_id"]), None)
+                if m["user_id"] == p[0] and st:
+                    rows.append({"station_id": m["station_id"], "status": st["status"]})
+            self._rows = _project(q, rows)
+            return
+
         # ---------- stations ----------
         if q.startswith("UPDATE stations SET station_name=%s, location=%s"):
             for st in self.db.stations:
@@ -260,8 +295,9 @@ class FakeCursor:
         if "FROM stations ORDER BY station_id ASC" in q:
             self._rows = _project(q, sorted(self.db.stations, key=lambda s: s["station_id"]))
             return
-        if "FROM stations WHERE station_id=%s" in q:
-            self._rows = _project(q, [s for s in self.db.stations if s["station_id"] == p[0]])
+        if "FROM stations WHERE station_id IN (" in q and q.endswith("ORDER BY station_id ASC"):
+            self._rows = _project(q, sorted((s for s in self.db.stations if s["station_id"] in p),
+                                            key=lambda s: s["station_id"]))
             return
 
         # ---------- lockers ----------

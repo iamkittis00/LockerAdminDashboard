@@ -124,6 +124,7 @@ def test_admin_ที่ไม่มีสาขา_ถูกปิดประ�
     """fail closed — ดีกว่าเผลอปล่อยให้เห็นทุกสาขา"""
     headers = auth(db, "admin1")
     db.find_user(username="admin1")["station_id"] = None
+    db.user_stations = [m for m in db.user_stations if m["user_id"] != 1]
 
     r = client.get("/api/lockers", headers=headers)
     assert r.status_code == 403
@@ -133,6 +134,9 @@ def test_admin_ที่ไม่มีสาขา_ถูกปิดประ�
 def test_ย้ายสาขาแล้วเห็นข้อมูลสาขาใหม่ทันทีโดยไม่ต้องล็อกอินใหม่(client, db):
     headers = auth(db, "admin1")
     db.find_user(username="admin1")["station_id"] = 2
+    for m in db.user_stations:
+        if m["user_id"] == 1:
+            m["station_id"] = 2
 
     lockers = client.get("/api/lockers", headers=headers).json()["data"]
     assert {l["station_id"] for l in lockers} == {2}

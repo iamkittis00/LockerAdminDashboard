@@ -131,7 +131,8 @@ def create_access_token(username: str, password_hash: str) -> str:
 
 # ==========================================
 # ROLES & STATION SCOPING
-# admin = ผู้ดูแลของสาขาเดียว เห็น/สั่งงานได้เฉพาะ station_id ของตัวเอง
+# admin = พนักงาน เห็น/สั่งงานได้เฉพาะสาขาในชุดของตัวเอง (ตาราง user_stations)
+#         users.station_id เป็นแค่ "สาขาหลัก" ไว้ให้ย้อนกลับไปโค้ดเก่าได้ ไม่ใช้ตัดสินสิทธิ์
 # ceo   = เจ้าของ ดูได้ทุกสาขา + จัดการพนักงานได้
 # ==========================================
 ROLE_ADMIN = "admin"
@@ -143,6 +144,26 @@ ALLOWED_ROLES = (ROLE_ADMIN, ROLE_CEO)
 # transactions.action เป็น ENUM('deposit','withdraw','web_unlock','admin_clear')
 # ห้ามเขียนค่านอกลิสต์ — MySQL โยน Data truncated (เคยพังจริงเพราะเขียน 'UNLOCK')
 ACTION_WEB_UNLOCK = "web_unlock"
+
+def load_admin_stations(cursor, user_id: int) -> list[dict]:
+    cursor.execute(
+        "SELECT us.station_id, s.status FROM user_stations us "
+        "JOIN stations s ON s.station_id = us.station_id "
+        "WHERE us.user_id=%s ORDER BY us.station_id ASC",
+        (user_id,),
+    )
+    return [{"station_id": int(r["station_id"]), "status": r["status"]} for r in cursor.fetchall()]
+
+def open_ids(stations: list[dict]) -> list[int]:
+    return [s["station_id"] for s in stations if s["status"] is not None and int(s["status"]) == 1]
+
+def primary_station_id(stations: list[dict]) -> Optional[int]:
+    opened = open_ids(stations)
+    if opened:
+        return min(opened)
+    if stations:
+        return min(s["station_id"] for s in stations)
+    return None
 
 def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     try:
@@ -161,6 +182,7 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     if not conn:
         raise HTTPException(status_code=503, detail="Database unavailable")
     cursor = conn.cursor(dictionary=True)
+    stations = []
     try:
         cursor.execute(
             "SELECT user_id, username, fullname, role, station_id, password, is_active "
@@ -168,6 +190,8 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
             (username,),
         )
         row = cursor.fetchone()
+        if row and (row.get("role") or "").strip().lower() == ROLE_ADMIN:
+            stations = load_admin_stations(cursor, row["user_id"])
     finally:
         cursor.close()
         conn.close()
@@ -183,16 +207,21 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ใช้งานระบบนี้")
 
     station_id = row.get("station_id")
-    # admin ต้องผูกกับสาขาเสมอ — ถ้าไม่มี ปิดประตูไว้ก่อน (fail closed)
-    # ดีกว่าเผลอปล่อยให้เห็น/สั่งเปิดได้ทุกสาขา
-    if role == ROLE_ADMIN and station_id is None:
-        raise HTTPException(
-            status_code=403,
-            detail="บัญชีนี้ยังไม่ได้ผูกกับสาขา กรุณาติดต่อผู้ดูแลระบบ",
-        )
-    # สาขาถูกปิด = พนักงานสาขานั้นใช้งานต่อไม่ได้ทันที (401 ให้หน้าเว็บพากลับไปล็อกอิน)
-    if role == ROLE_ADMIN and not station_is_open(station_id):
-        raise HTTPException(status_code=401, detail=STATION_CLOSED_DETAIL)
+    station_ids, all_station_ids = [], []
+    if role == ROLE_ADMIN:
+        # admin ต้องผูกกับสาขาเสมอ — ถ้าไม่มี ปิดประตูไว้ก่อน (fail closed)
+        # ดีกว่าเผลอปล่อยให้เห็น/สั่งเปิดได้ทุกสาขา
+        if not stations:
+            raise HTTPException(
+                status_code=403,
+                detail="บัญชีนี้ยังไม่ได้ผูกกับสาขา กรุณาติดต่อผู้ดูแลระบบ",
+            )
+        station_ids = open_ids(stations)
+        # ทุกสาขาในชุดถูกปิด = ใช้งานต่อไม่ได้ทันที (401 ให้หน้าเว็บพากลับไปล็อกอิน)
+        if not station_ids:
+            raise HTTPException(status_code=401, detail=STATION_CLOSED_DETAIL)
+        all_station_ids = [s["station_id"] for s in stations]
+        station_id = primary_station_id(stations)
 
     return {
         "user_id": row["user_id"],
@@ -200,6 +229,8 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         "fullname": row.get("fullname"),
         "role": role,
         "station_id": int(station_id) if station_id is not None else None,
+        "station_ids": station_ids,
+        "all_station_ids": all_station_ids,
     }
 
 def require_ceo(user: dict = Depends(get_current_user)) -> dict:
@@ -210,7 +241,8 @@ def require_ceo(user: dict = Depends(get_current_user)) -> dict:
 def resolve_station_id(user: dict, requested) -> int:
     """
     คืน station_id ที่ผู้ใช้คนนี้มีสิทธิ์ดูจริง
-    - admin: ใช้สาขาตัวเองเสมอ ส่งสาขาอื่นมา = 403 (กันแอบดู/แอบสั่งเปิดข้ามสาขา)
+    - admin: ต้องอยู่ในชุดสาขาของตัวเอง ส่งสาขานอกชุดมา = 403 (กันแอบดู/แอบสั่งเปิดข้ามสาขา)
+             ไม่ระบุสาขาได้เฉพาะคนที่มีสาขาเปิดสาขาเดียว
     - ceo:   ต้องระบุว่าจะดูสาขาไหน
     """
     if user["role"] == ROLE_CEO:
@@ -219,16 +251,23 @@ def resolve_station_id(user: dict, requested) -> int:
         require_open_station(int(requested))
         return int(requested)
 
-    own = user["station_id"]
-    if requested is not None and int(requested) != own:
-        raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์เข้าถึงข้อมูลของสาขาอื่น")
-    return own
+    opened = user["station_ids"]
+    if requested is None:
+        if len(opened) == 1:
+            return opened[0]
+        raise HTTPException(status_code=400, detail="กรุณาระบุสาขาที่ต้องการดู")
+    requested = int(requested)
+    if requested in opened:
+        return requested
+    if requested in user["all_station_ids"]:
+        raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
+    raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์เข้าถึงข้อมูลของสาขาอื่น")
 
 def assert_can_access_station(user: dict, station_id) -> None:
     """เช็คของที่หยิบมาจาก DB แล้วว่าอยู่สาขาที่ผู้ใช้มีสิทธิ์ไหม (ใช้กับ locker เป็นหลัก)"""
     if user["role"] == ROLE_CEO:
         return
-    if station_id is None or int(station_id) != user["station_id"]:
+    if station_id is None or int(station_id) not in user["station_ids"]:
         raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์เข้าถึงข้อมูลของสาขาอื่น")
 
 # ==========================================
@@ -476,12 +515,13 @@ def get_me(user: dict = Depends(get_current_user)):
         "fullname": user["fullname"],
         "role": user["role"],
         "station_id": user["station_id"],
+        "station_ids": user["station_ids"],
     }
 
 @app.get("/api/stations")
 def get_stations(user: dict = Depends(get_current_user)):
     """
-    ceo เห็นทุกสาขา / admin เห็นเฉพาะสาขาตัวเอง
+    ceo เห็นทุกสาขา / admin เห็นทุกสาขาในชุดของตัวเอง รวมสาขาที่ปิด
     แนบยอดของแต่ละสาขามาด้วย (ตู้มีของ / เกินกำหนด / พนักงาน) เพื่อให้หน้าเลือกสาขา
     เห็นได้เลยว่าสาขาไหนต้องรีบดู โดยไม่ต้องยิง API ทีละสาขา
     """
@@ -499,10 +539,13 @@ def get_stations(user: dict = Depends(get_current_user)):
                 "FROM stations ORDER BY station_id ASC"
             )
         else:
+            own_ids = user["all_station_ids"]
+            own_placeholders = ", ".join(["%s"] * len(own_ids))
             cursor.execute(
                 "SELECT station_id, station_name, location, status "
-                "FROM stations WHERE station_id=%s",
-                (user["station_id"],),
+                f"FROM stations WHERE station_id IN ({own_placeholders}) "
+                "ORDER BY station_id ASC",
+                tuple(own_ids),
             )
         stations = cursor.fetchall()
 
@@ -528,10 +571,11 @@ def get_stations(user: dict = Depends(get_current_user)):
         locker_counts = {r["station_id"]: r for r in cursor.fetchall()}
 
         cursor.execute(
-            f"""SELECT station_id, COUNT(*) AS staff_count
-                FROM users
-                WHERE station_id IN ({placeholders}) AND role = %s AND is_active = 1
-                GROUP BY station_id""",
+            f"""SELECT us.station_id, COUNT(*) AS staff_count
+                FROM user_stations us
+                JOIN users u ON u.user_id = us.user_id
+                WHERE us.station_id IN ({placeholders}) AND u.role = %s AND u.is_active = 1
+                GROUP BY us.station_id""",
             (*ids, ROLE_ADMIN),
         )
         staff_counts = {r["station_id"]: r["staff_count"] for r in cursor.fetchall()}
@@ -666,13 +710,14 @@ def login(data: LoginData, request: Request):
             record_login_failure(data.username, request)
             raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ใช้งานระบบนี้")
 
-        if role == ROLE_ADMIN and account.get("station_id") is None:
+        stations = load_admin_stations(cursor, account["user_id"]) if role == ROLE_ADMIN else []
+        if role == ROLE_ADMIN and not stations:
             raise HTTPException(
                 status_code=403,
                 detail="บัญชีนี้ยังไม่ได้ผูกกับสาขา กรุณาติดต่อผู้ดูแลระบบ",
             )
-        if role == ROLE_ADMIN:
-            require_open_station(account["station_id"])
+        if role == ROLE_ADMIN and not open_ids(stations):
+            raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
 
         clear_login_failures(data.username, request)
 
@@ -695,7 +740,7 @@ def login(data: LoginData, request: Request):
         "username": account["username"],
         "fullname": account.get("fullname"),
         "role": role,
-        "station_id": account.get("station_id"),
+        "station_id": primary_station_id(stations) if role == ROLE_ADMIN else account.get("station_id"),
         "must_change_password": bool(account.get("must_change_password")),
     }
 
