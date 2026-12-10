@@ -199,9 +199,45 @@ push เข้า `main` ให้ pipeline deploy ตามปกติ (ต้
 
 ### 6. Rollback
 
-งานนี้มีหลาย commit ต้อง revert **ทั้งช่วง** ไม่ใช่ commit เดียว
+ทำตามลำดับ 6.1 → 6.2 → 6.3 ห้ามสลับ ถ้า push โค้ดเก่าขึ้นไปก่อนตั้งสาขาหลักใหม่
+พนักงานบางคนอาจล็อกอินไม่ได้ เพราะโค้ดเก่าตัดสินสิทธิ์จาก `users.station_id`
 
-หา commit แรกและสุดท้ายของงานบน `main`:
+#### 6.1 Backup ใหม่ก่อนแตะข้อมูล (บังคับ)
+
+backup ในข้อ 1 ถ่ายไว้ก่อน deploy ถ้าหลัง deploy มีการแก้ข้อมูลพนักงาน ไฟล์นั้นเก่าไปแล้ว
+ทำ backup ใหม่ (คำสั่งเดียวกับข้อ 1 ต่างแค่ชื่อไฟล์) วางทั้งก้อนใน Bitvise:
+
+```bash
+set -o pipefail
+mkdir -p ~/backups
+BK=~/backups/locker-before-rollback-$(date +%Y%m%d-%H%M%S).sql.gz
+cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysqldump -h "$DB_HOST" -u "$DB_USER" --single-transaction --routines --triggers "$DB_NAME" | gzip > "$BK"
+echo "dump exit code: $?"
+gzip -t "$BK" && zcat "$BK" | tail -n 1
+ls -lh "$BK"
+set +o pipefail
+```
+
+ต้องผ่านเกณฑ์เดียวกับข้อ 1 ทุกข้อ (exit code 0, `gzip -t` ไม่แจ้ง error, บรรทัดสุดท้ายมี `Dump completed`)
+ถ้าไม่ผ่าน **หยุด ห้ามรัน SQL ต่อ**
+
+#### 6.2 ตั้งสาขาหลักใหม่จาก `user_stations`
+
+สถานะสาขาเปลี่ยนนอกแอปได้ (แก้ใน phpMyAdmin) จึงต้องคำนวณสาขาหลักใหม่ก่อน รันใน mysql prompt:
+
+```sql
+UPDATE users u SET station_id = COALESCE(
+  (SELECT MIN(us.station_id) FROM user_stations us JOIN stations s ON s.station_id = us.station_id WHERE us.user_id = u.user_id AND s.status = 1),
+  (SELECT MIN(us.station_id) FROM user_stations us WHERE us.user_id = u.user_id),
+  u.station_id)
+WHERE LOWER(TRIM(u.role)) = 'admin';
+```
+
+ตาราง `user_stations` ทิ้งไว้ได้ โค้ดเก่าไม่อ่าน
+
+#### 6.3 ถอยโค้ด แล้ว push (ทำหลัง 6.1 และ 6.2 เท่านั้น)
+
+งานนี้มีหลาย commit ต้อง revert **ทั้งช่วง** ไม่ใช่ commit เดียว หา commit แรกและสุดท้ายของงานบน `main`:
 
 ```bash
 git log --oneline main | grep -n "พนักงานหลายสาขา\|หน้าพนักงาน\|หน้าสาขา (ผู้บริหาร)\|user_stations"
@@ -224,19 +260,7 @@ git log --oneline main | grep -n "พนักงานหลายสาขา\
   git push origin main
   ```
 
-สาขาหลัก (`users.station_id`) คำนวณใหม่จาก `user_stations` ก่อน เพราะสถานะสาขาเปลี่ยนนอกแอปได้
-รันใน mysql prompt **ก่อน** `git revert` + push:
-
-```sql
-UPDATE users u SET station_id = COALESCE(
-  (SELECT MIN(us.station_id) FROM user_stations us JOIN stations s ON s.station_id = us.station_id WHERE us.user_id = u.user_id AND s.status = 1),
-  (SELECT MIN(us.station_id) FROM user_stations us WHERE us.user_id = u.user_id),
-  u.station_id)
-WHERE LOWER(TRIM(u.role)) = 'admin';
-```
-
-จากนั้น `git revert` แล้ว push ตามคำสั่งข้างบน ตาราง `user_stations` ทิ้งไว้ได้ โค้ดเก่าไม่อ่าน
-ถ้าข้อมูลเสียหายจริงให้กู้จากไฟล์ backup ในข้อ 1
+ถ้าข้อมูลเสียหายจริงให้กู้จากไฟล์ backup ใน 6.1 (หรือข้อ 1 ถ้าเสียหายตั้งแต่ก่อน deploy)
 
 #### ก่อน deploy งานนี้ซ้ำหลัง rollback (บังคับ)
 
