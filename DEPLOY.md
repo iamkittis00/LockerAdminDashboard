@@ -112,12 +112,22 @@ cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_P
 ### 1. Backup (บังคับ ห้ามข้าม)
 
 ```bash
+set -o pipefail
 mkdir -p ~/backups
-cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysqldump -h "$DB_HOST" -u "$DB_USER" --single-transaction --routines --triggers "$DB_NAME" | gzip > ~/backups/locker-before-multistation-$(date +%Y%m%d-%H%M%S).sql.gz
-ls -lh ~/backups/
+BK=~/backups/locker-before-multistation-$(date +%Y%m%d-%H%M%S).sql.gz
+cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysqldump -h "$DB_HOST" -u "$DB_USER" --single-transaction --routines --triggers "$DB_NAME" | gzip > "$BK"
+echo "dump exit code: $?"
+gzip -t "$BK" && zcat "$BK" | tail -n 1
+ls -lh "$BK"
+set +o pipefail
 ```
 
-ไฟล์ล่าสุดต้องไม่ใช่ 0 byte แล้วดาวน์โหลดสำเนาลงเครื่องผ่าน Bitvise SFTP ด้วย ถ้าไฟล์ว่างให้หยุด ห้ามรัน SQL ต่อ
+เกณฑ์ผ่าน (ต้องครบทั้งหมด):
+- `dump exit code: 0` และ `gzip -t` ไม่แจ้ง error
+- บรรทัดสุดท้ายจาก `zcat` ต้องมีคำว่า `Dump completed`
+- ขนาดไฟล์ปกติหลักร้อย KB ขึ้นไป ไม่ใช่ไม่กี่ byte (ถ้า mysqldump พัง เช่น รหัสผ่านผิดหรือต่อ DB ไม่ได้ gzip ยังเขียนไฟล์ราว 20 byte ออกมา จึงห้ามดูแค่ว่าไฟล์ไม่ว่าง)
+
+ถ้าไม่ผ่านข้อใดข้อหนึ่ง **ให้หยุด ห้ามรัน SQL ต่อ** แล้วแก้สาเหตุและทำข้อ 1 ใหม่ ถ้าผ่านให้ดาวน์โหลดสำเนาลงเครื่องผ่าน Bitvise SFTP ด้วย
 
 ### 2. ตรวจชนิดคอลัมน์ แล้วรัน migration
 
