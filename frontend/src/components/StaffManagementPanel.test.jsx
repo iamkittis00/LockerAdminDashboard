@@ -256,6 +256,17 @@ describe("StaffManagementPanel", () => {
             expect(within(row).queryByRole("button", { name: "ลบบัญชี" })).not.toBeInTheDocument();
         });
 
+        it("สาขาอื่นที่ดูแลปิดหมด มีปุ่มลบบัญชีแทนเอาออกจากสาขานี้", async () => {
+            fetchStaff.mockResolvedValue({
+                data: [{ ...MULTI, user_id: 23, fullname: "ปิด สาขาอื่น", station_ids: [2, 3] }],
+            });
+            renderMulti();
+            const row = await waitFor(() => rowOf("ปิด สาขาอื่น"));
+            expect(row).toHaveTextContent("ดูแล: โรงแรม 2, โรงแรม 3");
+            expect(within(row).getByRole("button", { name: "ลบบัญชี" })).toBeInTheDocument();
+            expect(within(row).queryByRole("button", { name: "เอาออกจากสาขานี้" })).not.toBeInTheDocument();
+        });
+
         it("พนักงานสาขาเดียวมีปุ่มลบบัญชีตาม flow เดิม", async () => {
             const user = userEvent.setup();
             deleteStaff.mockResolvedValue({});

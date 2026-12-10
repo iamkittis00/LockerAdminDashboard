@@ -22,7 +22,7 @@ import {
 } from "../api/staff";
 import useIsMobile from "../hooks/useIsMobile";
 import StationChecklist from "./StationChecklist";
-import { hasOpenSelected } from "../hooks/useMyStations";
+import { hasOpenSelected, isStationOpen } from "../hooks/useMyStations";
 import EditStaffStationsModal from "./EditStaffStationsModal";
 
 const countActive = (list) => list.filter((m) => m.is_active).length;
@@ -197,6 +197,14 @@ function StaffManagementPanel({ stationId, stationName, stations = [], onCountCh
     Array.isArray(member.station_ids) && member.station_ids.length > 0
       ? [...new Set(member.station_ids.map(Number))].sort((a, b) => a - b)
       : [currentStationId];
+
+  const canRemoveFromStation = (ids) => {
+    const others = ids.filter((id) => id !== currentStationId);
+    if (stations.length === 0) return others.length > 0;
+    return others.some((id) =>
+      isStationOpen(stations.find((station) => Number(station.station_id) === id))
+    );
+  };
 
   const stationNameOf = (id) => {
     const found = stations.find((s) => Number(s.station_id) === id);
@@ -402,7 +410,7 @@ function StaffManagementPanel({ stationId, stationName, stations = [], onCountCh
                     แก้ไขสาขา
                   </button>
                 </div>
-                {memberStationIds.length > 1 ? (
+                {canRemoveFromStation(memberStationIds) ? (
                   <button
                     onClick={() => setConfirmRemove(m)}
                     disabled={busyUserId === m.user_id}
@@ -513,7 +521,7 @@ function StaffManagementPanel({ stationId, stationName, stations = [], onCountCh
                             รีเซ็ตรหัส
                           </button>
                         )}
-                        {memberStationIds.length > 1 ? (
+                        {canRemoveFromStation(memberStationIds) ? (
                           <button
                             onClick={() => setConfirmRemove(m)}
                             disabled={busyUserId === m.user_id}
