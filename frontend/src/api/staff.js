@@ -1,7 +1,11 @@
 import { apiGet, apiPost, apiPut, apiDelete } from "./client";
 
 export const fetchStaff = (stationId) => apiGet(`/staff?station_id=${stationId}`);
-export const createStaff = (payload) => apiPost("/staff", payload);
+export const createStaff = (payload) => {
+  const ids = Array.isArray(payload?.station_ids) ? payload.station_ids.map(Number) : [];
+  const body = ids.length > 0 ? { ...payload, station_id: Math.min(...ids) } : payload;
+  return apiPost("/staff", body);
+};
 export const resetStaffPassword = (userId) => apiPost(`/staff/${userId}/reset-password`);
 
 // ลบถาวร — นโยบายปัจจุบันไม่มี "ปิดใช้งานชั่วคราว" ต้องการให้กลับมาใช้คือเพิ่มใหม่
