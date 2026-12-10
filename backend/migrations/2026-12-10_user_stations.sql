@@ -17,12 +17,17 @@ CREATE TABLE IF NOT EXISTS user_stations (
 );
 
 -- ขั้น 3: ย้ายสาขาเดิมของ admin ทุกคนที่มี station_id มาเป็นแถวในตารางใหม่ (รันซ้ำได้ ไม่ซ้ำแถว)
+-- ใช้ LOWER(TRIM(role)) เพราะโค้ดเดิมเทียบ role แบบ strip().lower() ค่าอย่าง 'Admin ' ก็ล็อกอินได้มาตลอด
 INSERT IGNORE INTO user_stations (user_id, station_id)
-SELECT user_id, station_id FROM users WHERE role = 'admin' AND station_id IS NOT NULL;
+SELECT user_id, station_id FROM users WHERE LOWER(TRIM(role)) = 'admin' AND station_id IS NOT NULL;
 
 -- ขั้น 4: ตรวจผล admin ทุกคนที่มี station_id ต้องมีแถว (noy ที่ station_id เป็น NULL จะไม่มีแถว เป็นเรื่องปกติ)
 SELECT u.username, us.station_id
 FROM users u LEFT JOIN user_stations us ON us.user_id = u.user_id
-WHERE u.role = 'admin';
+WHERE LOWER(TRIM(u.role)) = 'admin';
+
+-- ขั้น 5: ตรวจแบบไม่ขึ้นกับ role ทุกคนที่มี station_id แต่ไม่มีแถว ต้องเหลือแค่บัญชี ceo ถ้ามีคนอื่นให้หยุดและหาสาเหตุ
+SELECT user_id, username, role, station_id FROM users
+WHERE station_id IS NOT NULL AND user_id NOT IN (SELECT user_id FROM user_stations);
 
 -- ย้อนกลับ: ดูขั้นตอน rollback ใน DEPLOY.md (ตารางทิ้งไว้ได้ โค้ดเก่าไม่อ่าน)

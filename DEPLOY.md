@@ -138,6 +138,12 @@ SHOW CREATE TABLE users;
 SHOW CREATE TABLE stations;
 ```
 
+จดค่า `ENGINE=` ท้ายผลของ `SHOW CREATE TABLE users` ไว้ด้วย:
+- `ENGINE=InnoDB`: งานแก้พนักงานที่เขียนหลายคำสั่ง (users + user_stations) ถ้าล้มกลางทางจะ rollback ทั้งชุด
+- `ENGINE=MyISAM`: transaction **ไม่ rollback** คำสั่งที่เขียนไปแล้วจะค้างอยู่ ถ้าการสร้าง/แก้พนักงานล้มกลางทาง
+  ข้อมูล `users` กับ `user_stations` อาจไม่ตรงกัน ให้ตรวจด้วย SQL ในข้อ 3 ทุกครั้งที่เห็น error ตอนจัดการพนักงาน
+  และแก้แถวให้ตรงด้วยมือ (deploy ต่อได้ แต่ต้องรู้ข้อนี้ไว้)
+
 ดูชนิดของ `users.user_id` และ `stations.station_id` แล้วแก้ `<TYPE_FROM_SHOW_CREATE>` ทั้ง 2 จุดใน
 [backend/migrations/2026-12-10_user_stations.sql](backend/migrations/2026-12-10_user_stations.sql) ให้เป็นชนิดจริง
 
@@ -152,13 +158,23 @@ SHOW CREATE TABLE stations;
 ### 3. ตรวจผล
 
 ```sql
-SELECT u.username, us.station_id
+SELECT u.username, u.role, us.station_id
 FROM users u LEFT JOIN user_stations us ON us.user_id = u.user_id
-WHERE u.role = 'admin';
+WHERE LOWER(TRIM(u.role)) = 'admin';
 ```
 
 admin ทุกคนที่มี `station_id` ต้องมีแถวใน `user_stations` ส่วน `noy` ที่ `station_id` เป็น NULL
 จะไม่มีแถว เป็นเรื่องปกติ ถ้าไม่ตรงให้หยุดและอย่า push
+
+ตรวจซ้ำแบบไม่ขึ้นกับค่า role (กันค่าอย่าง `'Admin '` หรือ `'ADMIN'` ที่โค้ดเดิมยอมให้ล็อกอินได้):
+
+```sql
+SELECT user_id, username, role, station_id FROM users
+WHERE station_id IS NOT NULL AND user_id NOT IN (SELECT user_id FROM user_stations);
+```
+
+ผลที่ถูกต้อง: มีแต่บัญชี `ceo` (หรือไม่มีแถวเลย) ถ้ามีบัญชีอื่นโผล่มา **ให้หยุด อย่า push** และหาสาเหตุก่อน
+บัญชีนั้นจะล็อกอินไม่ได้หลัง deploy
 
 ### 4. Push
 
@@ -166,10 +182,47 @@ push เข้า `main` ให้ pipeline deploy ตามปกติ (ต้
 
 ### 5. ทดสอบหลัง deploy (บังคับ)
 
-ใช้บัญชีที่ดูแล 2 สาขา สั่งเปิดตู้ว่างในสาขาที่**ไม่ใช่สาขาหลัก** ตู้ต้องเปิดจริง
+เทสต์อัตโนมัติใช้ฐานข้อมูลจำลอง เส้นทางข้างล่างพิสูจน์ได้บน MySQL จริงเท่านั้น ต้องผ่านครบทุกข้อ:
+
+1. admin ที่ดูแลสาขาเดียว (บัญชีจริงที่ใช้งานอยู่) ล็อกอินได้ เห็นรายการตู้ของสาขาตัวเอง สั่งเปิดตู้ว่าง 1 ตู้ แล้ว**ตู้เปิดจริง**
+2. เปิดหน้าตู้ของ admin ตรงๆ ที่ `/dashboard/<เลขสาขา>/locker` แล้วหน้าแสดงตู้ของสาขานั้นได้ปกติ
+3. บัญชี CEO: สร้างพนักงานทดสอบที่ดูแล 2 สาขา → แก้สาขาที่ดูแล → เอาออกจาก 1 สาขา → ลบบัญชี
+   จากนั้นรันใน mysql prompt (แทน `<id>` ด้วย user_id ของบัญชีทดสอบ):
+
+   ```sql
+   SELECT * FROM user_stations WHERE user_id = <id>;
+   ```
+
+   ต้องไม่มีแถวเหลือ (Empty set)
+4. ใช้บัญชีที่ดูแล 2 สาขา สั่งเปิดตู้ว่างในสาขาที่**ไม่ใช่สาขาหลัก** ตู้ต้องเปิดจริง
 ถ้าตู้ไม่เปิด แปลว่าโปรแกรมฝั่งตู้เช็ค `users.station_id` เอง ต้องแก้ฝั่งตู้ (เป็นงานแยก) และถ้าต้องรีบ ให้ rollback ตามข้อ 6
 
 ### 6. Rollback
+
+งานนี้มีหลาย commit ต้อง revert **ทั้งช่วง** ไม่ใช่ commit เดียว
+
+หา commit แรกและสุดท้ายของงานบน `main`:
+
+```bash
+git log --oneline main | grep -n "พนักงานหลายสาขา\|หน้าพนักงาน\|หน้าสาขา (ผู้บริหาร)\|user_stations"
+```
+
+- commit แรกของงานคือ "พนักงานหลายสาขา: SQL สร้างตาราง user_stations และขั้นตอน deploy/rollback"
+  (บน branch `feat/multi-station` คือ `6745991` ถ้า merge แบบ fast-forward SHA จะเท่าเดิม ถ้า rebase/squash SHA จะเปลี่ยน ให้ดูจาก log)
+- ถ้า merge แบบ fast-forward หรือ rebase (commit เรียงต่อกันบน `main`):
+
+  ```bash
+  git revert --no-edit <SHA-commit-แรก>^..<SHA-commit-สุดท้ายของงาน>
+  git push origin main
+  ```
+
+- ถ้า merge ผ่าน merge commit (เช่นกด Merge pull request บน GitHub): revert ตัว merge commit ตัวเดียว
+  ได้ทั้งช่วง `-m 1` แปลว่าให้ถือฝั่ง `main` เดิมเป็นหลัก
+
+  ```bash
+  git revert -m 1 --no-edit <SHA-merge-commit>
+  git push origin main
+  ```
 
 สาขาหลัก (`users.station_id`) คำนวณใหม่จาก `user_stations` ก่อน เพราะสถานะสาขาเปลี่ยนนอกแอปได้
 รันใน mysql prompt **ก่อน** `git revert` + push:
@@ -179,11 +232,25 @@ UPDATE users u SET station_id = COALESCE(
   (SELECT MIN(us.station_id) FROM user_stations us JOIN stations s ON s.station_id = us.station_id WHERE us.user_id = u.user_id AND s.status = 1),
   (SELECT MIN(us.station_id) FROM user_stations us WHERE us.user_id = u.user_id),
   u.station_id)
-WHERE u.role = 'admin';
+WHERE LOWER(TRIM(u.role)) = 'admin';
 ```
 
-จากนั้น `git revert` แล้ว push ตามหัวข้อ Rollback ด้านบน ตาราง `user_stations` ทิ้งไว้ได้ โค้ดเก่าไม่อ่าน
+จากนั้น `git revert` แล้ว push ตามคำสั่งข้างบน ตาราง `user_stations` ทิ้งไว้ได้ โค้ดเก่าไม่อ่าน
 ถ้าข้อมูลเสียหายจริงให้กู้จากไฟล์ backup ในข้อ 1
+
+#### ก่อน deploy งานนี้ซ้ำหลัง rollback (บังคับ)
+
+ระหว่างที่รันโค้ดเก่า การย้ายสาขา/เพิ่ม/ลบพนักงานแก้แค่ `users.station_id` ไม่แตะ `user_stations`
+แถวที่ค้างอยู่จึงอาจผิด (สาขาเก่ายังเข้าได้ หรือพนักงานใหม่ไม่มีแถว) ต้องสร้างชุดสาขาใหม่จาก `users.station_id`
+ทำ backup ตามข้อ 1 ก่อน แล้วรันใน mysql prompt:
+
+```sql
+DELETE FROM user_stations;
+INSERT IGNORE INTO user_stations (user_id, station_id)
+SELECT user_id, station_id FROM users WHERE LOWER(TRIM(role)) = 'admin' AND station_id IS NOT NULL;
+```
+
+แล้วตรวจตามข้อ 3 ให้ผ่านก่อน push (พนักงานที่เคยดูแลหลายสาขาจะเหลือสาขาเดียว ให้ CEO กำหนดสาขาเพิ่มใหม่ในหน้าเว็บ)
 
 ## สรุปสถาปัตยกรรม
 
