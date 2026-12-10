@@ -340,3 +340,31 @@ def test_list_staff_uses_two_queries_and_hides_station_id(client, db, monkeypatc
     assert len(staff_queries) == 2
     assert {r["username"] for r in rows} == {"admin2", "multi", "partial"}
     assert all("station_id" not in r and "password" not in r for r in rows)
+
+
+def test_update_accepts_single_station_id_like_old_clients(client, db):
+    h = auth(db, "superadmin")
+    uid = db.find_user(username="partial")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=h, json={"fullname": "ย้าย", "station_id": 3})
+    assert r.status_code == 200
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [3, 4]
+    assert db.find_user(user_id=uid)["station_id"] == 3
+    assert db.find_user(user_id=uid)["fullname"] == "ย้าย"
+
+
+def test_update_single_station_id_missing_station_is_400(client, db):
+    r = client.put("/api/staff/1", headers=auth(db, "superadmin"), json={"station_id": 999})
+    assert r.status_code == 400 and r.json()["detail"] == "ไม่พบสาขาที่ระบุ"
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == 1] == [1]
+
+
+def test_station_ids_wins_over_station_id(client, db):
+    h = auth(db, "superadmin")
+    r = client.put("/api/staff/1", headers=h, json={"station_id": 999, "station_ids": [2]})
+    assert r.status_code == 200
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == 1] == [2]
+    r = client.post("/api/staff", headers=h, json={
+        "username": "both", "fullname": "b", "phone": "0800000001", "station_id": 999, "station_ids": [3]})
+    assert r.status_code == 200
+    uid = r.json()["data"]["user_id"]
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == uid] == [3]

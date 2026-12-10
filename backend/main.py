@@ -483,12 +483,7 @@ def assert_password_hashable(password: str) -> None:
             detail=f"รหัสผ่านยาวเกินไป (เกิน {BCRYPT_MAX_BYTES} ไบต์ — ตัวอักษรไทยกินที่ 3 ไบต์ต่อตัว) กรุณาตั้งให้สั้นลง",
         )
 
-class StaffCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
-    fullname: str = Field(min_length=1, max_length=150)
-    phone: str = Field(min_length=1, max_length=20)
-    station_ids: list[int] = Field(min_length=1)
-
+class AcceptsSingleStationId(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def accept_single_station_id(cls, data):
@@ -496,12 +491,18 @@ class StaffCreate(BaseModel):
             return {**data, "station_ids": [data["station_id"]]}
         return data
 
+class StaffCreate(AcceptsSingleStationId):
+    username: str = Field(min_length=3, max_length=50)
+    fullname: str = Field(min_length=1, max_length=150)
+    phone: str = Field(min_length=1, max_length=20)
+    station_ids: list[int] = Field(min_length=1)
+
 class StationUpdate(BaseModel):
     # ตรงกับคอลัมน์จริง: station_name varchar(100) NOT NULL, location varchar(255) NULL
     station_name: str = Field(min_length=1, max_length=100)
     location: Optional[str] = Field(default=None, max_length=255)
 
-class StaffUpdate(BaseModel):
+class StaffUpdate(AcceptsSingleStationId):
     fullname: Optional[str] = Field(default=None, max_length=150)
     phone: Optional[str] = Field(default=None, max_length=20)
     station_ids: Optional[list[int]] = None

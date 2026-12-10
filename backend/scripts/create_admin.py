@@ -63,8 +63,6 @@ def main():
                VALUES (%s, %s, %s, 'admin', %s, %s, 1, 1, NULL)""",
             (args.username, args.fullname, args.phone, args.station_id, hashed),
         )
-        # สิทธิ์เข้าสาขาดูจากตาราง user_stations ไม่ใช่ users.station_id
-        # ไม่ใส่แถวนี้ = ล็อกอินไม่ได้ ("บัญชีนี้ยังไม่ได้ผูกกับสาขา") — อยู่ใน transaction เดียวกับ INSERT users
         if args.station_id is not None:
             cursor.execute(
                 "INSERT IGNORE INTO user_stations (user_id, station_id) VALUES (%s, %s)",

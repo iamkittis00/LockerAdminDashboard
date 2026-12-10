@@ -29,3 +29,6 @@ Thumbs.db
 # local tooling state — ไม่ใช่โค้ดโปรเจค
 .claude/
 CLAUDE.md
+
+# local code notes (reasons kept out of source comments)
+docs/CODE_NOTES.md
