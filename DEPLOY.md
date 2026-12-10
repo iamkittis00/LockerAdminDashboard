@@ -98,6 +98,83 @@ sudo journalctl -u locker-api.service -n 100 --no-pager
 sudo systemctl restart locker-api.service
 ```
 
+## รอบ deploy พนักงานหลายสาขา (2026-12-10)
+
+รอบนี้เพิ่มตาราง `user_stations` (พนักงาน 1 คนดูแลได้หลายสาขา) pipeline **ไม่รัน migration ให้**
+ต้องทำมือตามลำดับนี้ใน Bitvise terminal (SSH พอร์ต 222) **ก่อน push**
+
+ทุกคำสั่งที่ต่อ MySQL ใช้รูปแบบเดิม อ่านค่าจาก `.env` บนเซิร์ฟเวอร์:
+
+```bash
+cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -u "$DB_USER" "$DB_NAME"
+```
+
+### 1. Backup (บังคับ ห้ามข้าม)
+
+```bash
+mkdir -p ~/backups
+cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysqldump -h "$DB_HOST" -u "$DB_USER" --single-transaction --routines --triggers "$DB_NAME" | gzip > ~/backups/locker-before-multistation-$(date +%Y%m%d-%H%M%S).sql.gz
+ls -lh ~/backups/
+```
+
+ไฟล์ล่าสุดต้องไม่ใช่ 0 byte แล้วดาวน์โหลดสำเนาลงเครื่องผ่าน Bitvise SFTP ด้วย ถ้าไฟล์ว่างให้หยุด ห้ามรัน SQL ต่อ
+
+### 2. ตรวจชนิดคอลัมน์ แล้วรัน migration
+
+เปิด mysql prompt ด้วยคำสั่งต้นหัวข้อนี้ แล้วรัน:
+
+```sql
+SHOW CREATE TABLE users;
+SHOW CREATE TABLE stations;
+```
+
+ดูชนิดของ `users.user_id` และ `stations.station_id` แล้วแก้ `<TYPE_FROM_SHOW_CREATE>` ทั้ง 2 จุดใน
+[backend/migrations/2026-12-10_user_stations.sql](backend/migrations/2026-12-10_user_stations.sql) ให้เป็นชนิดจริง
+
+ไฟล์นี้ยังไม่อยู่บนเซิร์ฟเวอร์ (pipeline ส่งไฟล์ขึ้นไปหลัง push เท่านั้น) เลือกอย่างใดอย่างหนึ่ง:
+- อัปโหลดไฟล์ที่แก้ชนิดแล้วไปที่ `/var/www/lockerV1/backend/migrations/` ผ่าน Bitvise SFTP แล้วรัน
+
+  ```bash
+  cd /var/www/lockerV1/backend && set -a && . ./.env && set +a && MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" < migrations/2026-12-10_user_stations.sql
+  ```
+- หรือเปิด mysql prompt แล้ววางเฉพาะคำสั่ง `CREATE TABLE` และ `INSERT IGNORE` จากไฟล์ (หลังแก้ชนิดแล้ว)
+
+### 3. ตรวจผล
+
+```sql
+SELECT u.username, us.station_id
+FROM users u LEFT JOIN user_stations us ON us.user_id = u.user_id
+WHERE u.role = 'admin';
+```
+
+admin ทุกคนที่มี `station_id` ต้องมีแถวใน `user_stations` ส่วน `noy` ที่ `station_id` เป็น NULL
+จะไม่มีแถว เป็นเรื่องปกติ ถ้าไม่ตรงให้หยุดและอย่า push
+
+### 4. Push
+
+push เข้า `main` ให้ pipeline deploy ตามปกติ (ต้องบอกผู้ใช้และได้รับยืนยันก่อน เพราะ push = deploy production ทันที)
+
+### 5. ทดสอบหลัง deploy (บังคับ)
+
+ใช้บัญชีที่ดูแล 2 สาขา สั่งเปิดตู้ว่างในสาขาที่**ไม่ใช่สาขาหลัก** ตู้ต้องเปิดจริง
+ถ้าตู้ไม่เปิด แปลว่าโปรแกรมฝั่งตู้เช็ค `users.station_id` เอง ต้องแก้ฝั่งตู้ (เป็นงานแยก) และถ้าต้องรีบ ให้ rollback ตามข้อ 6
+
+### 6. Rollback
+
+สาขาหลัก (`users.station_id`) คำนวณใหม่จาก `user_stations` ก่อน เพราะสถานะสาขาเปลี่ยนนอกแอปได้
+รันใน mysql prompt **ก่อน** `git revert` + push:
+
+```sql
+UPDATE users u SET station_id = COALESCE(
+  (SELECT MIN(us.station_id) FROM user_stations us JOIN stations s ON s.station_id = us.station_id WHERE us.user_id = u.user_id AND s.status = 1),
+  (SELECT MIN(us.station_id) FROM user_stations us WHERE us.user_id = u.user_id),
+  u.station_id)
+WHERE u.role = 'admin';
+```
+
+จากนั้น `git revert` แล้ว push ตามหัวข้อ Rollback ด้านบน ตาราง `user_stations` ทิ้งไว้ได้ โค้ดเก่าไม่อ่าน
+ถ้าข้อมูลเสียหายจริงให้กู้จากไฟล์ backup ในข้อ 1
+
 ## สรุปสถาปัตยกรรม
 
 ```
