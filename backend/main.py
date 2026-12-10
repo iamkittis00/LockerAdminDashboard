@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, Depends, Request
 from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 import bcrypt
 import mysql.connector
 import os
@@ -487,7 +487,14 @@ class StaffCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50)
     fullname: str = Field(min_length=1, max_length=150)
     phone: str = Field(min_length=1, max_length=20)
-    station_id: int
+    station_ids: list[int] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_single_station_id(cls, data):
+        if isinstance(data, dict) and "station_ids" not in data and data.get("station_id") is not None:
+            return {**data, "station_ids": [data["station_id"]]}
+        return data
 
 class StationUpdate(BaseModel):
     # ตรงกับคอลัมน์จริง: station_name varchar(100) NOT NULL, location varchar(255) NULL
@@ -497,7 +504,7 @@ class StationUpdate(BaseModel):
 class StaffUpdate(BaseModel):
     fullname: Optional[str] = Field(default=None, max_length=150)
     phone: Optional[str] = Field(default=None, max_length=20)
-    station_id: Optional[int] = None
+    station_ids: Optional[list[int]] = None
     is_active: Optional[bool] = None
 
 # ==========================================
@@ -938,11 +945,51 @@ def get_transactions(limit: int = 100, offset: int = 0, station_id: Optional[int
 # ==========================================
 def _fetch_staff_row(cursor, user_id: int):
     cursor.execute(
-        "SELECT user_id, username, fullname, phone, role, station_id, is_active "
+        "SELECT user_id, username, fullname, phone, role, is_active "
         "FROM users WHERE user_id=%s LIMIT 1",
         (user_id,),
     )
     return cursor.fetchone()
+
+def require_staff_manageable(cursor, user_id: int) -> list[dict]:
+    stations = load_admin_stations(cursor, user_id)
+    if stations and not open_ids(stations):
+        raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
+    return stations
+
+def check_requested_stations(cursor, requested: list[int], current_ids: list[int]) -> list[int]:
+    wanted = list(dict.fromkeys(int(s) for s in requested))
+    if not wanted:
+        return []
+    placeholders = ", ".join(["%s"] * len(wanted))
+    cursor.execute(
+        f"SELECT station_id, status FROM stations WHERE station_id IN ({placeholders})",
+        tuple(wanted),
+    )
+    status_by_id = {int(r["station_id"]): r["status"] for r in cursor.fetchall()}
+    if any(s not in status_by_id for s in wanted):
+        raise HTTPException(status_code=400, detail="ไม่พบสาขาที่ระบุ")
+    opened = open_ids([{"station_id": s, "status": status_by_id[s]} for s in wanted])
+    if any(s not in opened and s not in current_ids for s in wanted):
+        raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
+    return opened
+
+def set_user_stations(cursor, user_id: int, station_ids: list[int]) -> None:
+    wanted = sorted(set(int(s) for s in station_ids))
+    if not wanted:
+        raise ValueError("station_ids must not be empty")
+    rows = ", ".join(["(%s, %s)"] * len(wanted))
+    params = []
+    for station_id in wanted:
+        params.extend([user_id, station_id])
+    cursor.execute(f"INSERT IGNORE INTO user_stations (user_id, station_id) VALUES {rows}", tuple(params))
+    placeholders = ", ".join(["%s"] * len(wanted))
+    cursor.execute(
+        f"DELETE FROM user_stations WHERE user_id=%s AND station_id NOT IN ({placeholders})",
+        (user_id, *wanted),
+    )
+    primary = primary_station_id(load_admin_stations(cursor, user_id))
+    cursor.execute("UPDATE users SET station_id=%s WHERE user_id=%s", (primary, user_id))
 
 @app.get("/api/staff")
 def list_staff(station_id: Optional[int] = None, user: dict = Depends(get_current_user)):
@@ -955,30 +1002,33 @@ def list_staff(station_id: Optional[int] = None, user: dict = Depends(get_curren
     cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute(
-            "SELECT user_id, username, fullname, phone, role, station_id, is_active, last_login, created_at "
-            "FROM users WHERE station_id=%s AND role=%s ORDER BY created_at DESC",
+            "SELECT u.user_id, u.username, u.fullname, u.phone, u.role, u.is_active, u.last_login, u.created_at "
+            "FROM users u JOIN user_stations us ON us.user_id = u.user_id "
+            "WHERE us.station_id=%s AND u.role=%s ORDER BY u.created_at DESC",
             (scope_station, ROLE_ADMIN),
         )
         staff = cursor.fetchall()
+        sets = {row["user_id"]: [] for row in staff}
+        if sets:
+            ids = list(sets)
+            placeholders = ", ".join(["%s"] * len(ids))
+            cursor.execute(
+                f"SELECT user_id, station_id FROM user_stations WHERE user_id IN ({placeholders}) "
+                "ORDER BY station_id ASC",
+                tuple(ids),
+            )
+            for m in cursor.fetchall():
+                sets[m["user_id"]].append(int(m["station_id"]))
     finally:
         cursor.close()
         conn.close()
+    for row in staff:
+        row["station_ids"] = sets[row["user_id"]]
     return {"status": "success", "data": staff}
 
 @app.post("/api/staff")
 def create_staff(data: StaffCreate, user: dict = Depends(require_ceo)):
-    if not station_exists(data.station_id):
-        raise HTTPException(status_code=400, detail="ไม่พบสาขาที่ระบุ")
-    require_open_station(data.station_id)
-
     username = data.username.strip().lower()
-    # กฎเดียวกับ scripts/set_user_role.py — กันช่องว่าง/อักขระพิเศษ/ไทย
-    # ปนเข้ามาเป็นชื่อล็อกอิน (พิมพ์ตามไม่ได้ และทำให้เดา username จาก log ยากขึ้นเปล่าๆ)
-    if not re.fullmatch(r"[a-z0-9._-]{3,50}", username):
-        raise HTTPException(
-            status_code=400,
-            detail="ชื่อผู้ใช้ต้องเป็น a-z, 0-9, จุด, ขีดล่าง หรือขีดกลาง ยาว 3-50 ตัว",
-        )
     plain_password = generate_password()
 
     conn = get_db_connection()
@@ -986,20 +1036,31 @@ def create_staff(data: StaffCreate, user: dict = Depends(require_ceo)):
         raise HTTPException(status_code=500, detail="Database connection failed")
     cursor = conn.cursor(dictionary=True)
     try:
+        station_ids = check_requested_stations(cursor, data.station_ids, [])
+        # กฎเดียวกับ scripts/set_user_role.py — กันช่องว่าง/อักขระพิเศษ/ไทย
+        # ปนเข้ามาเป็นชื่อล็อกอิน (พิมพ์ตามไม่ได้ และทำให้เดา username จาก log ยากขึ้นเปล่าๆ)
+        if not re.fullmatch(r"[a-z0-9._-]{3,50}", username):
+            raise HTTPException(
+                status_code=400,
+                detail="ชื่อผู้ใช้ต้องเป็น a-z, 0-9, จุด, ขีดล่าง หรือขีดกลาง ยาว 3-50 ตัว",
+            )
+
         cursor.execute("SELECT user_id FROM users WHERE username=%s LIMIT 1", (username,))
         if cursor.fetchone():
             raise HTTPException(status_code=400, detail="ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว")
 
+        conn.start_transaction()
         cursor.execute(
             """INSERT INTO users
                    (username, fullname, phone, role, station_id, password,
                     is_active, must_change_password, last_login)
                VALUES (%s, %s, %s, %s, %s, %s, 1, 1, NULL)""",
             (username, data.fullname.strip(), data.phone.strip(), ROLE_ADMIN,
-             data.station_id, get_password_hash(plain_password)),
+             min(station_ids), get_password_hash(plain_password)),
         )
-        conn.commit()
         new_id = cursor.lastrowid
+        set_user_stations(cursor, new_id, station_ids)
+        conn.commit()
     except HTTPException:
         raise
     except Exception as e:
@@ -1029,26 +1090,33 @@ def update_staff(user_id: int, data: StaffUpdate, user: dict = Depends(require_c
             raise HTTPException(status_code=404, detail="ไม่พบพนักงานคนนี้")
         if (target.get("role") or "").lower() != ROLE_ADMIN:
             raise HTTPException(status_code=403, detail="แก้ไขได้เฉพาะบัญชีพนักงานเท่านั้น")
-        require_open_station(target.get("station_id"))
+        stations = require_staff_manageable(cursor, user_id)
 
         fields, values = [], []
         if data.fullname is not None:
             fields.append("fullname=%s"); values.append(data.fullname.strip())
         if data.phone is not None:
             fields.append("phone=%s"); values.append(data.phone.strip())
-        if data.station_id is not None:
-            if not station_exists(data.station_id):
-                raise HTTPException(status_code=400, detail="ไม่พบสาขาที่ระบุ")
-            require_open_station(data.station_id)
-            fields.append("station_id=%s"); values.append(data.station_id)
+        new_set = None
+        if data.station_ids is not None:
+            current_ids = [s["station_id"] for s in stations]
+            opened = check_requested_stations(cursor, data.station_ids, current_ids)
+            if not opened:
+                raise HTTPException(status_code=400, detail="ต้องเลือกสาขาที่เปิดอยู่อย่างน้อย 1 สาขา")
+            closed_kept = [s for s in current_ids if s not in open_ids(stations)]
+            new_set = opened + closed_kept
         if data.is_active is not None:
             fields.append("is_active=%s"); values.append(1 if data.is_active else 0)
 
-        if not fields:
+        if not fields and new_set is None:
             raise HTTPException(status_code=400, detail="ไม่มีข้อมูลที่ต้องแก้ไข")
 
-        values.append(user_id)
-        cursor.execute(f"UPDATE users SET {', '.join(fields)} WHERE user_id=%s", tuple(values))
+        conn.start_transaction()
+        if fields:
+            values.append(user_id)
+            cursor.execute(f"UPDATE users SET {', '.join(fields)} WHERE user_id=%s", tuple(values))
+        if new_set is not None:
+            set_user_stations(cursor, user_id, new_set)
         conn.commit()
     except HTTPException:
         raise
@@ -1061,6 +1129,41 @@ def update_staff(user_id: int, data: StaffUpdate, user: dict = Depends(require_c
         conn.close()
 
     return {"status": "success", "message": "แก้ไขข้อมูลพนักงานสำเร็จ"}
+
+@app.delete("/api/staff/{user_id}/stations/{station_id}")
+def remove_staff_station(user_id: int, station_id: int, user: dict = Depends(require_ceo)):
+    conn = get_db_connection()
+    if not conn:
+        raise HTTPException(status_code=500, detail="Database connection failed")
+    cursor = conn.cursor(dictionary=True)
+    try:
+        target = _fetch_staff_row(cursor, user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="ไม่พบพนักงานคนนี้")
+        if (target.get("role") or "").lower() != ROLE_ADMIN:
+            raise HTTPException(status_code=403, detail="แก้ไขได้เฉพาะบัญชีพนักงานเท่านั้น")
+        stations = require_staff_manageable(cursor, user_id)
+        current_ids = [s["station_id"] for s in stations]
+        if station_id not in current_ids:
+            raise HTTPException(status_code=404, detail="พนักงานคนนี้ไม่ได้อยู่ในสาขานี้")
+        remaining = [s for s in stations if s["station_id"] != station_id]
+        if not open_ids(remaining):
+            raise HTTPException(status_code=400, detail="พนักงานเหลือสาขาเดียว ให้ลบบัญชีแทน")
+
+        conn.start_transaction()
+        set_user_stations(cursor, user_id, [s["station_id"] for s in remaining])
+        conn.commit()
+    except HTTPException:
+        raise
+    except Exception as e:
+        conn.rollback()
+        print("remove_staff_station error:", e)
+        raise HTTPException(status_code=400, detail="ไม่สามารถเอาพนักงานออกจากสาขาได้")
+    finally:
+        cursor.close()
+        conn.close()
+
+    return {"status": "success", "message": "เอาพนักงานออกจากสาขานี้แล้ว"}
 
 @app.post("/api/staff/{user_id}/reset-password")
 def reset_staff_password(user_id: int, user: dict = Depends(require_ceo)):
@@ -1076,7 +1179,7 @@ def reset_staff_password(user_id: int, user: dict = Depends(require_ceo)):
             raise HTTPException(status_code=404, detail="ไม่พบพนักงานคนนี้")
         if (target.get("role") or "").lower() != ROLE_ADMIN:
             raise HTTPException(status_code=403, detail="รีเซ็ตรหัสผ่านได้เฉพาะบัญชีพนักงานเท่านั้น")
-        require_open_station(target.get("station_id"))
+        require_staff_manageable(cursor, user_id)
 
         cursor.execute(
             "UPDATE users SET password=%s, must_change_password=1 WHERE user_id=%s",
@@ -1118,10 +1221,12 @@ def delete_staff(user_id: int, user: dict = Depends(require_ceo)):
             raise HTTPException(status_code=404, detail="ไม่พบพนักงานคนนี้")
         if (target.get("role") or "").lower() != ROLE_ADMIN:
             raise HTTPException(status_code=403, detail="ลบได้เฉพาะบัญชีพนักงานเท่านั้น")
-        require_open_station(target.get("station_id"))
+        require_staff_manageable(cursor, user_id)
 
+        conn.start_transaction()
         # ผูก role ไว้ใน WHERE ด้วยอีกชั้น กัน race ตอนมีคนเปลี่ยน role พร้อมกัน
         cursor.execute("DELETE FROM users WHERE user_id=%s AND role=%s", (user_id, ROLE_ADMIN))
+        cursor.execute("DELETE FROM user_stations WHERE user_id=%s", (user_id,))
         conn.commit()
     except HTTPException:
         raise

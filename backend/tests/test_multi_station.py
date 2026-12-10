@@ -156,3 +156,187 @@ def test_fake_rollback_restores_users_and_memberships(db):
     conn.rollback()
     assert {m["station_id"] for m in db.user_stations if m["user_id"] == db.find_user(username="multi")["user_id"]} == {1, 2}
     assert db.find_user(username="multi")["fullname"] == "multi"
+
+
+def test_create_staff_with_two_stations(client, db):
+    r = client.post("/api/staff", headers=auth(db, "superadmin"), json={
+        "username": "newbie", "fullname": "ใหม่", "phone": "0800000001", "station_ids": [1, 3]})
+    assert r.status_code == 200
+    uid = r.json()["data"]["user_id"]
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [1, 3]
+    assert db.find_user(user_id=uid)["station_id"] == 1
+
+
+def test_create_staff_rejects_closed_or_missing_station(client, db):
+    h = auth(db, "superadmin")
+    base = {"username": "xx1", "fullname": "x", "phone": "0800000001"}
+    assert client.post("/api/staff", headers=h, json={**base, "station_ids": [4]}).status_code == 403
+    assert client.post("/api/staff", headers=h, json={**base, "station_ids": [99]}).status_code == 400
+    assert client.post("/api/staff", headers=h, json={**base, "station_ids": []}).status_code == 422
+
+
+def test_create_staff_rolls_back_when_membership_insert_fails(client, db):
+    db.fail_next_insert_user_stations = True
+    r = client.post("/api/staff", headers=auth(db, "superadmin"), json={
+        "username": "ghost", "fullname": "g", "phone": "0800000001", "station_ids": [1]})
+    assert r.status_code == 400
+    assert db.find_user(username="ghost") is None
+
+
+def test_list_staff_returns_station_sets_without_duplicates(client, db):
+    rows = client.get("/api/staff?station_id=2", headers=auth(db, "superadmin")).json()["data"]
+    names = [r["username"] for r in rows]
+    assert len(names) == len(set(names))
+    multi = next(r for r in rows if r["username"] == "multi")
+    assert multi["station_ids"] == [1, 2]
+
+
+def test_update_keeps_closed_memberships(client, db):
+    uid = db.find_user(username="partial")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=auth(db, "superadmin"), json={"station_ids": [3]})
+    assert r.status_code == 200
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [3, 4]
+    assert db.find_user(user_id=uid)["station_id"] == 3
+
+
+def test_update_requires_one_open_station(client, db):
+    uid = db.find_user(username="partial")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=auth(db, "superadmin"), json={"station_ids": []})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "ต้องเลือกสาขาที่เปิดอยู่อย่างน้อย 1 สาขา"
+
+
+def test_remove_from_one_station(client, db):
+    uid = db.find_user(username="multi")["user_id"]
+    r = client.delete(f"/api/staff/{uid}/stations/2", headers=auth(db, "superadmin"))
+    assert r.status_code == 200
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == uid] == [1]
+
+
+def test_remove_last_open_station_is_refused(client, db):
+    uid = db.find_user(username="partial")["user_id"]
+    r = client.delete(f"/api/staff/{uid}/stations/2", headers=auth(db, "superadmin"))
+    assert r.status_code == 400
+    assert r.json()["detail"] == "พนักงานเหลือสาขาเดียว ให้ลบบัญชีแทน"
+
+
+def test_remove_station_not_in_set_is_404(client, db):
+    uid = db.find_user(username="admin1")["user_id"]
+    assert client.delete(f"/api/staff/{uid}/stations/2", headers=auth(db, "superadmin")).status_code == 404
+
+
+def test_admin_cannot_change_stations(client, db):
+    uid = db.find_user(username="multi")["user_id"]
+    assert client.delete(f"/api/staff/{uid}/stations/2", headers=auth(db, "multi")).status_code == 403
+
+
+def test_delete_account_removes_memberships(client, db):
+    uid = db.find_user(username="multi")["user_id"]
+    assert client.delete(f"/api/staff/{uid}", headers=auth(db, "superadmin")).status_code == 200
+    assert not any(m["user_id"] == uid for m in db.user_stations)
+
+
+def test_staff_with_all_stations_closed_is_not_manageable(client, db):
+    uid = db.find_user(username="allclosed")["user_id"]
+    r = client.post(f"/api/staff/{uid}/reset-password", headers=auth(db, "superadmin"))
+    assert r.status_code == 403 and r.json()["detail"] == "สาขานี้ปิดให้บริการ"
+
+
+def test_remove_station_updates_primary_and_message(client, db):
+    uid = db.find_user(username="multi")["user_id"]
+    r = client.delete(f"/api/staff/{uid}/stations/1", headers=auth(db, "superadmin"))
+    assert r.json() == {"status": "success", "message": "เอาพนักงานออกจากสาขานี้แล้ว"}
+    assert db.find_user(user_id=uid)["station_id"] == 2
+
+
+def test_remove_closed_station_keeps_open_one(client, db):
+    uid = db.find_user(username="partial")["user_id"]
+    assert client.delete(f"/api/staff/{uid}/stations/4", headers=auth(db, "superadmin")).status_code == 200
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == uid] == [2]
+
+
+def test_remove_station_unknown_user_or_ceo(client, db):
+    h = auth(db, "superadmin")
+    assert client.delete("/api/staff/9999/stations/1", headers=h).status_code == 404
+    assert client.delete("/api/staff/9/stations/1", headers=h).status_code == 403
+
+
+def test_update_rejects_missing_or_new_closed_station(client, db):
+    h = auth(db, "superadmin")
+    uid = db.find_user(username="multi")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=h, json={"station_ids": [1, 99]})
+    assert r.status_code == 400 and r.json()["detail"] == "ไม่พบสาขาที่ระบุ"
+    r = client.put(f"/api/staff/{uid}", headers=h, json={"station_ids": [1, 4]})
+    assert r.status_code == 403 and r.json()["detail"] == "สาขานี้ปิดให้บริการ"
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [1, 2]
+
+
+def test_update_dedupes_and_sets_primary(client, db):
+    uid = db.find_user(username="admin1")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=auth(db, "superadmin"), json={"station_ids": [3, 2, 3]})
+    assert r.status_code == 200
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [2, 3]
+    assert db.find_user(user_id=uid)["station_id"] == 2
+
+
+def test_update_fullname_only_keeps_memberships(client, db):
+    uid = db.find_user(username="multi")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=auth(db, "superadmin"), json={"fullname": "ชื่อใหม่"})
+    assert r.status_code == 200
+    assert db.find_user(user_id=uid)["fullname"] == "ชื่อใหม่"
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [1, 2]
+
+
+def test_update_rolls_back_when_membership_insert_fails(client, db):
+    db.fail_next_insert_user_stations = True
+    uid = db.find_user(username="multi")["user_id"]
+    r = client.put(f"/api/staff/{uid}", headers=auth(db, "superadmin"),
+                   json={"fullname": "ไม่ควรเปลี่ยน", "station_ids": [3]})
+    assert r.status_code == 400
+    assert db.find_user(user_id=uid)["fullname"] == "multi"
+    assert sorted(m["station_id"] for m in db.user_stations if m["user_id"] == uid) == [1, 2]
+
+
+def test_partial_closed_staff_still_manageable(client, db):
+    uid = db.find_user(username="partial")["user_id"]
+    assert client.post(f"/api/staff/{uid}/reset-password", headers=auth(db, "superadmin")).status_code == 200
+
+
+def test_create_staff_still_accepts_single_station_id(client, db):
+    r = client.post("/api/staff", headers=auth(db, "superadmin"), json={
+        "username": "legacy", "fullname": "เดิม", "phone": "0800000001", "station_id": 2})
+    assert r.status_code == 200
+    uid = r.json()["data"]["user_id"]
+    assert [m["station_id"] for m in db.user_stations if m["user_id"] == uid] == [2]
+
+
+def test_list_staff_uses_two_queries_and_hides_station_id(client, db, monkeypatch):
+    executed = []
+    real_connect = db.connect
+
+    def tracking_connect():
+        conn = real_connect()
+        real_cursor = conn.cursor
+
+        def cursor(dictionary=False):
+            c = real_cursor(dictionary)
+            real_execute = c.execute
+
+            def execute(sql, params=()):
+                executed.append(" ".join(sql.split()))
+                return real_execute(sql, params)
+
+            c.execute = execute
+            return c
+
+        conn.cursor = cursor
+        return conn
+
+    monkeypatch.setattr(main, "get_db_connection", tracking_connect)
+    h = auth(db, "superadmin")
+    executed.clear()
+    rows = client.get("/api/staff?station_id=2", headers=h).json()["data"]
+    staff_queries = [q for q in executed if "user_stations" in q and "us.user_id=%s" not in q]
+    assert len(staff_queries) == 2
+    assert {r["username"] for r in rows} == {"admin2", "multi", "partial"}
+    assert all("station_id" not in r and "password" not in r for r in rows)

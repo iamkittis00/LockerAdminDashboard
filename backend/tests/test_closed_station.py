@@ -63,7 +63,7 @@ def test_ผู้บริหารเพิ่มพนักงานเข�
 
 
 def test_ผู้บริหารย้ายพนักงานเข้าสาขาที่ปิดไม่ได้(client, closed):
-    r = client.put("/api/staff/1", headers=auth(closed, "superadmin"), json={"station_id": CLOSED})
+    r = client.put("/api/staff/1", headers=auth(closed, "superadmin"), json={"station_ids": [CLOSED]})
     _assert_closed(r)
     assert closed.find_user(username="admin1")["station_id"] == 1
 

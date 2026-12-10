@@ -30,7 +30,7 @@ def main():
     parser.add_argument("--fullname", default="Administrator")
     parser.add_argument("--password", default=None, help="ไม่ระบุ = สุ่มให้ 8 ตัว (แนะนำสำหรับโปรดักชัน)")
     parser.add_argument("--phone", default=None, help="ใส่ถ้าคอลัมน์ phone ห้ามว่าง")
-    parser.add_argument("--station-id", type=int, default=None, help="ใส่ถ้าคอลัมน์ station_id ห้ามว่าง")
+    parser.add_argument("--station-id", type=int, default=None, help="สาขาที่บัญชีนี้ดูแล (ไม่ใส่ = ล็อกอินไม่ได้จนกว่าจะผูกสาขาใน user_stations)")
     args = parser.parse_args()
 
     if args.password and len(args.password) < 8:
@@ -63,6 +63,13 @@ def main():
                VALUES (%s, %s, %s, 'admin', %s, %s, 1, 1, NULL)""",
             (args.username, args.fullname, args.phone, args.station_id, hashed),
         )
+        # สิทธิ์เข้าสาขาดูจากตาราง user_stations ไม่ใช่ users.station_id
+        # ไม่ใส่แถวนี้ = ล็อกอินไม่ได้ ("บัญชีนี้ยังไม่ได้ผูกกับสาขา") — อยู่ใน transaction เดียวกับ INSERT users
+        if args.station_id is not None:
+            cursor.execute(
+                "INSERT IGNORE INTO user_stations (user_id, station_id) VALUES (%s, %s)",
+                (cursor.lastrowid, args.station_id),
+            )
         conn.commit()
     except Exception:
         conn.rollback()

@@ -223,9 +223,12 @@ class FakeCursor:
             u = self.db.find_user(user_id=p[0])
             self._rows = _project(q, [u]) if u else []
             return
-        if "FROM users WHERE station_id=%s AND role=%s" in q:
-            self._rows = _project(q, [u for u in self.db.users
-                                     if u["station_id"] == p[0] and u["role"] == p[1]])
+        if ("FROM users u JOIN user_stations us ON us.user_id = u.user_id "
+                "WHERE us.station_id=%s AND u.role=%s ORDER BY u.created_at DESC") in q:
+            ids = {m["user_id"] for m in self.db.user_stations if m["station_id"] == p[0]}
+            rows = [u for u in self.db.users if u["user_id"] in ids and u["role"] == p[1]]
+            rows = sorted(rows, key=lambda u: u["created_at"], reverse=True)
+            self._rows = _project(q, rows)
             return
         if ("COUNT(*) AS staff_count FROM user_stations us JOIN users u ON u.user_id = us.user_id "
                 "WHERE us.station_id IN") in q:
@@ -241,7 +244,7 @@ class FakeCursor:
             username, fullname, phone, role, station_id, password = p
             row = self.db.add_user(username=username, fullname=fullname, phone=phone,
                                    role=role, station_id=station_id, password=password,
-                                   is_active=1, must_change_password=1)
+                                   is_active=1, must_change_password=1, stations=[])
             self.lastrowid = row["user_id"]
             return
         if "UPDATE users SET last_login=NOW()" in q:
@@ -269,6 +272,29 @@ class FakeCursor:
             return
 
         # ---------- user_stations ----------
+        if q.startswith("SELECT user_id, station_id FROM user_stations WHERE user_id IN (")                 and q.endswith("ORDER BY station_id ASC"):
+            rows = sorted((m for m in self.db.user_stations if m["user_id"] in p),
+                          key=lambda m: m["station_id"])
+            self._rows = _project(q, rows)
+            return
+        if q.startswith("INSERT IGNORE INTO user_stations (user_id, station_id) VALUES "):
+            if self.db.fail_next_insert_user_stations:
+                self.db.fail_next_insert_user_stations = False
+                raise RuntimeError("จำลอง INSERT user_stations ล้ม")
+            for user_id, station_id in zip(p[0::2], p[1::2]):
+                if not any(m["user_id"] == user_id and m["station_id"] == station_id
+                           for m in self.db.user_stations):
+                    self.db.user_stations.append({"user_id": user_id, "station_id": station_id,
+                                                  "created_at": "2026-12-10 10:00:00"})
+            return
+        if q.startswith("DELETE FROM user_stations WHERE user_id=%s AND station_id NOT IN ("):
+            keep = p[1:]
+            self.db.user_stations = [m for m in self.db.user_stations
+                                     if not (m["user_id"] == p[0] and m["station_id"] not in keep)]
+            return
+        if q == "DELETE FROM user_stations WHERE user_id=%s":
+            self.db.user_stations = [m for m in self.db.user_stations if m["user_id"] != p[0]]
+            return
         if ("FROM user_stations us JOIN stations s ON s.station_id = us.station_id "
                 "WHERE us.user_id=%s ORDER BY us.station_id ASC") in q:
             rows = []
@@ -291,6 +317,9 @@ class FakeCursor:
             return
         if "FROM stations WHERE station_id=%s LIMIT 1" in q:
             self._scalar_rows([1] if any(s["station_id"] == p[0] for s in self.db.stations) else [])
+            return
+        if q.startswith("SELECT station_id, status FROM stations WHERE station_id IN (") and q.endswith(")"):
+            self._rows = _project(q, [s for s in self.db.stations if s["station_id"] in p])
             return
         if "FROM stations ORDER BY station_id ASC" in q:
             self._rows = _project(q, sorted(self.db.stations, key=lambda s: s["station_id"]))
