@@ -10,10 +10,29 @@ import {
   Check,
   AlertTriangle,
   Trash2,
+  UserMinus,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { fetchStaff, createStaff, deleteStaff, resetStaffPassword } from "../api/staff";
+import {
+  fetchStaff,
+  createStaff,
+  deleteStaff,
+  resetStaffPassword,
+  removeStaffFromStation,
+} from "../api/staff";
 import useIsMobile from "../hooks/useIsMobile";
+import StationChecklist from "./StationChecklist";
+import { hasOpenSelected } from "../hooks/useMyStations";
+import EditStaffStationsModal from "./EditStaffStationsModal";
+
+const countActive = (list) => list.filter((m) => m.is_active).length;
+const EMPTY_FORM = { username: "", fullname: "", phone: "" };
+const ROW_EXIT_BUTTON =
+  "w-36 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap";
+const ROW_OUTLINE_BUTTON =
+  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:border-brand hover:text-brand transition-colors disabled:opacity-50 whitespace-nowrap";
+const MOBILE_OUTLINE_BUTTON =
+  "flex-1 flex items-center justify-center gap-1.5 h-10 rounded-lg border border-slate-200 bg-white text-[13px] font-semibold text-slate-600 disabled:opacity-50";
 
 // "วันนี้ 09:14" / "12/08 17:22" — ให้อ่านเร็วกว่าวันที่เต็ม
 function formatLastLogin(value) {
@@ -112,16 +131,39 @@ function PasswordResultModal({ result, onClose }) {
   );
 }
 
-function StaffManagementPanel({ stationId, stationName, onCountChange }) {
+function StationNames({ ids, nameOf, isActive }) {
+  return (
+    <span
+      className={`inline-flex items-start gap-1.5 text-[13px] leading-relaxed ${isActive ? "text-slate-600" : "text-slate-400"}`}
+    >
+      <Building2
+        size={13}
+        className={`shrink-0 mt-1 ${isActive ? "text-slate-400" : "text-slate-300"}`}
+      />
+      <span>
+        <span className="text-slate-500">ดูแล:</span>{" "}
+        <span>{ids.map(nameOf).join(", ")}</span>
+      </span>
+    </span>
+  );
+}
+
+function StaffManagementPanel({ stationId, stationName, stations = [], onCountChange }) {
   const [staff, setStaff] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [form, setForm] = useState({ username: "", fullname: "", phone: "" });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formStationIds, setFormStationIds] = useState([]);
   const [passwordResult, setPasswordResult] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null);
+  const [editingStaff, setEditingStaff] = useState(null);
   const [busyUserId, setBusyUserId] = useState(null);
+  const savingRef = useRef(false);
   const isMobile = useIsMobile();
+  const currentStationId = Number(stationId);
+  const stationLabel = stationName || `สาขา ${stationId}`;
 
   // เก็บใน ref เพื่อไม่ให้ load() เปลี่ยน identity ทุกครั้งที่ parent re-render
   const onCountChangeRef = useRef(onCountChange);
@@ -133,7 +175,7 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
       const result = await fetchStaff(stationId);
       const list = result.data || [];
       setStaff(list);
-      onCountChangeRef.current?.(list.filter((m) => m.is_active).length);
+      onCountChangeRef.current?.(countActive(list));
     } catch (error) {
       console.error("Error fetching staff:", error);
       toast.error(error.message || "โหลดรายชื่อพนักงานไม่สำเร็จ");
@@ -146,21 +188,68 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
     load();
   }, [load]);
 
+  const replaceStaff = (next) => {
+    setStaff(next);
+    onCountChangeRef.current?.(countActive(next));
+  };
+
+  const stationIdsOf = (member) =>
+    Array.isArray(member.station_ids) && member.station_ids.length > 0
+      ? [...new Set(member.station_ids.map(Number))].sort((a, b) => a - b)
+      : [currentStationId];
+
+  const stationNameOf = (id) => {
+    const found = stations.find((s) => Number(s.station_id) === id);
+    if (found?.station_name) return found.station_name;
+    if (id === currentStationId) return stationLabel;
+    return `สาขา ${id}`;
+  };
+
+  const checklistStations =
+    stations.length > 0
+      ? stations
+      : [{ station_id: currentStationId, station_name: stationLabel, status: 1 }];
+
+  const openAddForm = () => {
+    setForm(EMPTY_FORM);
+    setFormStationIds([currentStationId]);
+    setIsAddOpen(true);
+  };
+
+  const canCreate = hasOpenSelected(checklistStations, formStationIds);
+
   const handleCreate = async (e) => {
     e.preventDefault();
-    if (isSaving) return;
+    if (savingRef.current || !canCreate) return;
+    savingRef.current = true;
     setIsSaving(true);
     try {
-      const result = await createStaff({ ...form, station_id: Number(stationId) });
+      const result = await createStaff({ ...form, station_ids: formStationIds });
       setPasswordResult({ ...result.data, fullname: form.fullname });
-      setForm({ username: "", fullname: "", phone: "" });
+      if (result.data?.user_id != null && formStationIds.includes(currentStationId)) {
+        replaceStaff([
+          ...staff,
+          {
+            user_id: result.data.user_id,
+            username: result.data.username || form.username,
+            fullname: form.fullname,
+            phone: form.phone,
+            is_active: 1,
+            last_login: null,
+            station_ids: formStationIds,
+          },
+        ]);
+      } else if (formStationIds.includes(currentStationId)) {
+        load();
+      }
+      setForm(EMPTY_FORM);
       setIsAddOpen(false);
       toast.success("เพิ่มพนักงานสำเร็จ");
-      load();
     } catch (error) {
       console.error("Error creating staff:", error);
       toast.error(error.message || "เพิ่มพนักงานไม่สำเร็จ");
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -174,13 +263,39 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
       await deleteStaff(member.user_id);
       toast.success(`ลบพนักงาน ${member.fullname || member.username} แล้ว`);
       setConfirmDelete(null);
-      load();
+      replaceStaff(staff.filter((m) => m.user_id !== member.user_id));
     } catch (error) {
       console.error("Error deleting staff:", error);
       toast.error(error.message || "ลบพนักงานไม่สำเร็จ");
     } finally {
       setBusyUserId(null);
     }
+  };
+
+  const handleRemoveFromStation = async () => {
+    const member = confirmRemove;
+    if (!member || busyUserId) return;
+    setBusyUserId(member.user_id);
+    try {
+      const result = await removeStaffFromStation(member.user_id, currentStationId);
+      toast.success(result?.message || "เอาพนักงานออกจากสาขานี้แล้ว");
+      setConfirmRemove(null);
+      replaceStaff(staff.filter((m) => m.user_id !== member.user_id));
+    } catch (error) {
+      console.error("Error removing staff from station:", error);
+      toast.error(error.message || "เอาพนักงานออกจากสาขาไม่สำเร็จ ลองอีกครั้ง");
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleStationsSaved = (member, stationIds) => {
+    setEditingStaff(null);
+    replaceStaff(
+      stationIds.includes(currentStationId)
+        ? staff.map((m) => (m.user_id === member.user_id ? { ...m, station_ids: stationIds } : m))
+        : staff.filter((m) => m.user_id !== member.user_id)
+    );
   };
 
   const handleResetPassword = async (member) => {
@@ -197,8 +312,6 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
     }
   };
 
-  const stationLabel = stationName || `สาขา ${stationId}`;
-
   return (
     <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
       <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
@@ -208,7 +321,7 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
           {!isLoading && <span className="text-xs text-slate-400">{staff.length} คน</span>}
         </div>
         <button
-          onClick={() => setIsAddOpen(true)}
+          onClick={openAddForm}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-brand hover:bg-brand-dark transition-colors whitespace-nowrap"
         >
           <UserPlus size={14} />
@@ -229,6 +342,7 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
         <ul className="divide-y divide-slate-100">
           {staff.map((m) => {
             const lastLogin = formatLastLogin(m.last_login);
+            const memberStationIds = stationIdsOf(m);
             return (
               <li key={m.user_id} className="px-4 py-3.5 flex flex-col gap-2.5">
                 <div className="flex items-start justify-between gap-3">
@@ -263,26 +377,50 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
                     {lastLogin || "รอเข้าใช้ครั้งแรก"}
                   </span>
                 </div>
+                <StationNames
+                  ids={memberStationIds}
+                  nameOf={stationNameOf}
+                  isActive={Boolean(m.is_active)}
+                />
                 <div className="flex gap-2">
                   {Boolean(m.is_active) && (
                     <button
                       onClick={() => handleResetPassword(m)}
                       disabled={busyUserId === m.user_id}
-                      className="flex-1 flex items-center justify-center gap-1.5 h-10 rounded-lg border border-slate-200 bg-white text-[13px] font-semibold text-slate-600 disabled:opacity-50"
+                      className={MOBILE_OUTLINE_BUTTON}
                     >
                       <KeyRound size={14} />
                       รีเซ็ตรหัส
                     </button>
                   )}
                   <button
-                    onClick={() => setConfirmDelete(m)}
+                    onClick={() => setEditingStaff(m)}
                     disabled={busyUserId === m.user_id}
-                    className={`${m.is_active ? "w-24" : "flex-1"} flex items-center justify-center gap-1.5 h-10 rounded-lg border border-red-200 bg-red-50 text-[13px] font-semibold text-red-600 disabled:opacity-50`}
+                    className={MOBILE_OUTLINE_BUTTON}
                   >
-                    <Trash2 size={14} />
-                    ลบ
+                    <Building2 size={14} />
+                    แก้ไขสาขา
                   </button>
                 </div>
+                {memberStationIds.length > 1 ? (
+                  <button
+                    onClick={() => setConfirmRemove(m)}
+                    disabled={busyUserId === m.user_id}
+                    className="w-full flex items-center justify-center gap-1.5 h-10 rounded-lg border border-red-200 bg-red-50 text-[13px] font-semibold text-red-600 disabled:opacity-50"
+                  >
+                    <UserMinus size={14} />
+                    เอาออกจากสาขานี้
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setConfirmDelete(m)}
+                    disabled={busyUserId === m.user_id}
+                    className="w-full flex items-center justify-center gap-1.5 h-10 rounded-lg border border-red-200 bg-red-50 text-[13px] font-semibold text-red-600 disabled:opacity-50"
+                  >
+                    <Trash2 size={14} />
+                    ลบบัญชี
+                  </button>
+                )}
               </li>
             );
           })}
@@ -303,6 +441,7 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
             <tbody className="divide-y divide-slate-100">
               {staff.map((m) => {
                 const lastLogin = formatLastLogin(m.last_login);
+                const memberStationIds = stationIdsOf(m);
                 return (
                   <tr key={m.user_id} className={m.is_active ? "" : "bg-slate-50/60"}>
                     <td className="px-4 sm:px-5 py-3">
@@ -318,15 +457,11 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
                       </div>
                     </td>
                     <td className="px-3 py-3">
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-[13px] ${m.is_active ? "text-slate-600" : "text-slate-400"}`}
-                      >
-                        <Building2
-                          size={13}
-                          className={m.is_active ? "text-slate-400" : "text-slate-300"}
-                        />
-                        {stationLabel}
-                      </span>
+                      <StationNames
+                        ids={memberStationIds}
+                        nameOf={stationNameOf}
+                        isActive={Boolean(m.is_active)}
+                      />
                     </td>
                     <td
                       className={`px-3 py-3 text-[13px] tabular-nums whitespace-nowrap ${m.is_active ? "text-slate-600" : "text-slate-400"}`}
@@ -360,24 +495,43 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
                     </td>
                     <td className="px-4 sm:px-5 py-3">
                       <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => setEditingStaff(m)}
+                          disabled={busyUserId === m.user_id}
+                          className={ROW_OUTLINE_BUTTON}
+                        >
+                          <Building2 size={13} />
+                          แก้ไขสาขา
+                        </button>
                         {Boolean(m.is_active) && (
                           <button
                             onClick={() => handleResetPassword(m)}
                             disabled={busyUserId === m.user_id}
-                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:border-brand hover:text-brand transition-colors disabled:opacity-50 whitespace-nowrap"
+                            className={ROW_OUTLINE_BUTTON}
                           >
                             <KeyRound size={13} />
                             รีเซ็ตรหัส
                           </button>
                         )}
-                        <button
-                          onClick={() => setConfirmDelete(m)}
-                          disabled={busyUserId === m.user_id}
-                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <Trash2 size={13} />
-                          ลบ
-                        </button>
+                        {memberStationIds.length > 1 ? (
+                          <button
+                            onClick={() => setConfirmRemove(m)}
+                            disabled={busyUserId === m.user_id}
+                            className={ROW_EXIT_BUTTON}
+                          >
+                            <UserMinus size={13} />
+                            เอาออกจากสาขานี้
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => setConfirmDelete(m)}
+                            disabled={busyUserId === m.user_id}
+                            className={ROW_EXIT_BUTTON}
+                          >
+                            <Trash2 size={13} />
+                            ลบบัญชี
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -406,7 +560,6 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
               </button>
             </div>
             <p className="text-sm text-slate-500 mb-4">
-              เพิ่มเข้าสาขา <span className="font-semibold text-slate-600">{stationLabel}</span> —
               ระบบจะสุ่มรหัสผ่านให้ และบังคับให้ตั้งรหัสใหม่ตอนเข้าครั้งแรก
             </p>
             <form onSubmit={handleCreate} className="space-y-4">
@@ -457,12 +610,25 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 outline-none focus:border-brand focus:ring-4 focus:ring-brand/10"
                 />
               </div>
+              <fieldset>
+                <legend className="block text-sm font-medium text-slate-700 mb-0.5">
+                  สาขาที่ดูแล
+                </legend>
+                <StationChecklist
+                  stations={checklistStations}
+                  selected={formStationIds}
+                  onChange={setFormStationIds}
+                />
+                <p className="min-h-6 mt-1 text-sm leading-relaxed text-red-600">
+                  {canCreate ? "" : "เลือกสาขาที่เปิดอยู่อย่างน้อย 1 สาขา"}
+                </p>
+              </fieldset>
               <button
                 type="submit"
-                disabled={isSaving}
-                className="w-full bg-brand hover:bg-brand-dark text-white font-semibold py-2.5 rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                disabled={isSaving || !canCreate}
+                className="w-full bg-brand hover:bg-brand-dark text-white font-semibold py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isSaving ? "กำลังบันทึก..." : "เพิ่มพนักงาน"}
+                เพิ่มพนักงาน
               </button>
             </form>
           </div>
@@ -512,6 +678,59 @@ function StaffManagementPanel({ stationId, stationName, onCountChange }) {
             </div>
           </div>
         </div>
+      )}
+
+      {confirmRemove && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ยืนยันการเอาพนักงานออกจากสาขา"
+            className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 flex flex-col gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <UserMinus size={17} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold text-slate-900 leading-snug">
+                  {`เอา ${confirmRemove.fullname || confirmRemove.username} ออกจาก ${stationLabel}?`}
+                </h3>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  ชื่อผู้ใช้{" "}
+                  <span className="font-semibold text-slate-600">{confirmRemove.username}</span>
+                </p>
+              </div>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              บัญชียังอยู่และยังดูแลสาขาอื่นได้ตามเดิม แค่จะไม่เห็นและจัดการตู้ของ {stationLabel} อีก
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={handleRemoveFromStation}
+                disabled={busyUserId === confirmRemove.user_id}
+                className="flex-1 bg-red-600 hover:bg-red-700 text-white font-semibold py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                เอาออกจากสาขานี้
+              </button>
+              <button
+                onClick={() => setConfirmRemove(null)}
+                className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-2.5 rounded-lg transition-colors"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingStaff && (
+        <EditStaffStationsModal
+          staff={{ ...editingStaff, station_ids: stationIdsOf(editingStaff) }}
+          stations={checklistStations}
+          onClose={() => setEditingStaff(null)}
+          onSaved={(stationIds) => handleStationsSaved(editingStaff, stationIds)}
+        />
       )}
 
       {passwordResult && (

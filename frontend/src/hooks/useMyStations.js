@@ -7,6 +7,12 @@ export function isStationOpen(station) {
   return Number(station?.status) === 1;
 }
 
+export function hasOpenSelected(stations, selected) {
+  return stations.some(
+    (station) => isStationOpen(station) && selected.includes(Number(station.station_id))
+  );
+}
+
 export default function useMyStations() {
   const [stations, setStations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);

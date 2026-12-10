@@ -123,6 +123,7 @@ function CeoStationPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [station, setStation] = useState(null);
+  const [allStations, setAllStations] = useState([]);
   const [staffCount, setStaffCount] = useState(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isPasswordOpen, setIsPasswordOpen] = useState(false);
@@ -141,10 +142,13 @@ function CeoStationPage() {
   // เรียกซ้ำได้หลังแก้ชื่อสาขา — ตัว effect ใช้โครง IIFE + cancelled ตามแบบแผนของโปรเจค
   const loadStation = useCallback(async () => {
     const result = await fetchStations();
-    return (result.data || []).find((s) => String(s.station_id) === String(stationId)) || null;
+    const list = Array.isArray(result?.data) ? result.data : [];
+    const found = list.find((s) => String(s.station_id) === String(stationId)) || null;
+    return { list, found };
   }, [stationId]);
 
-  const applyStation = (found) => {
+  const applyStation = ({ list, found }) => {
+    setAllStations(list);
     if (!found) return;
     setStation(found);
     setStaffCount(Number(found.staff_count) || 0);
@@ -154,8 +158,8 @@ function CeoStationPage() {
     let cancelled = false;
     (async () => {
       try {
-        const found = await loadStation();
-        if (!cancelled) applyStation(found);
+        const loaded = await loadStation();
+        if (!cancelled) applyStation(loaded);
       } catch (error) {
         console.error("Error fetching station:", error);
       }
@@ -255,6 +259,7 @@ function CeoStationPage() {
           <StaffManagementPanel
             stationId={stationId}
             stationName={stationLabel}
+            stations={allStations}
             onCountChange={setStaffCount}
           />
         )}
@@ -375,6 +380,7 @@ function CeoStationPage() {
           <StaffManagementPanel
             stationId={stationId}
             stationName={stationLabel}
+            stations={allStations}
             onCountChange={setStaffCount}
           />
         )}
