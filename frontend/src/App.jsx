@@ -1,9 +1,10 @@
 import { useEffect } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 import LoginPage from "./pages/LoginPage";
 import AdminHomePage from "./pages/AdminHomePage";
 import DashboardPage from "./pages/DashboardPage";
 import AdminLockerPage from "./pages/AdminLockerPage";
+import LegacyLockerRedirect from "./pages/LegacyLockerRedirect";
 import CeoStationPickerPage from "./pages/CeoStationPickerPage";
 import CeoStationPage from "./pages/CeoStationPage";
 import CeoLockerPage from "./pages/CeoLockerPage";
@@ -61,7 +62,7 @@ function App() {
           path="/locker"
           element={
             <RequireRole role="admin">
-              <Navigate to="/dashboard" replace />
+              <LegacyLockerRedirect />
             </RequireRole>
           }
         />
