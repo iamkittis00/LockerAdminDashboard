@@ -130,4 +130,46 @@ describe("api client requests", () => {
       expect(err.message).toBe("ข้อมูลไม่ถูกต้อง");
     }
   });
+
+  it("announces a 403 from an authenticated request, keeps the session, and still throws ApiError", async () => {
+    setSession("still-valid-token");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ detail: "ไม่มีสิทธิ์เข้าถึงข้อมูลของสาขาอื่น" }),
+    }));
+
+    const { apiGet, ApiError, STATION_FORBIDDEN_EVENT } = await import("./client");
+    const listener = vi.fn();
+    window.addEventListener(STATION_FORBIDDEN_EVENT, listener);
+    try {
+      await expect(apiGet("/lockers?station_id=9")).rejects.toBeInstanceOf(ApiError);
+    } finally {
+      window.removeEventListener(STATION_FORBIDDEN_EVENT, listener);
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem("token")).toBe("still-valid-token");
+    expect(window.location.href).toBe("");
+  });
+
+  it("does not announce 403 for a 400 or for an unauthenticated request", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ detail: "x" }) })
+      .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ detail: "y" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    setSession("t");
+
+    const { apiGet, apiPost, STATION_FORBIDDEN_EVENT } = await import("./client");
+    const listener = vi.fn();
+    window.addEventListener(STATION_FORBIDDEN_EVENT, listener);
+    try {
+      await expect(apiGet("/lockers")).rejects.toThrow("x");
+      await expect(apiPost("/login", {}, { auth: false })).rejects.toThrow("y");
+    } finally {
+      window.removeEventListener(STATION_FORBIDDEN_EVENT, listener);
+    }
+
+    expect(listener).not.toHaveBeenCalled();
+  });
 });

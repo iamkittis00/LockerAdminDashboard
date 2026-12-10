@@ -16,6 +16,8 @@ export const EXPIRED_REDIRECT = "/";
 // จึงต้องมีสัญญาณบอกให้มันตั้งนาฬิกาใหม่เมื่อ session เปลี่ยน
 const SESSION_CHANGED = "locker:session-changed";
 
+export const STATION_FORBIDDEN_EVENT = "locker:station-forbidden";
+
 function announceSessionChange() {
   window.dispatchEvent(new Event(SESSION_CHANGED));
 }
@@ -162,6 +164,9 @@ async function request(path, { auth = true, body, ...options } = {}) {
 async function requestJson(path, options) {
   const response = await request(path, options);
   const data = await response.json().catch(() => ({}));
+  if (response.status === 403 && options?.auth !== false) {
+    window.dispatchEvent(new Event(STATION_FORBIDDEN_EVENT));
+  }
   if (!response.ok) {
     throw new ApiError(extractErrorMessage(data), response.status, data.detail);
   }

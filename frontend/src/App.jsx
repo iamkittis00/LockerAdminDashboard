@@ -1,8 +1,9 @@
 import { useEffect } from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import LoginPage from "./pages/LoginPage";
+import AdminHomePage from "./pages/AdminHomePage";
 import DashboardPage from "./pages/DashboardPage";
-import LockerPage from "./pages/LockerPage";
+import AdminLockerPage from "./pages/AdminLockerPage";
 import CeoStationPickerPage from "./pages/CeoStationPickerPage";
 import CeoStationPage from "./pages/CeoStationPage";
 import CeoLockerPage from "./pages/CeoLockerPage";
@@ -30,11 +31,18 @@ function App() {
       <Routes>
         <Route path="/" element={<LoginPage />} />
 
-        {/* พนักงานประจำสาขา — backend บังคับให้เห็นเฉพาะสาขาตัวเองอยู่แล้ว
-            กัน role="admin" ไว้ด้วย เพราะ ceo ที่หลงเข้ามาจะเจอหน้าว่าง
-            (API ต้องการ station_id ซึ่งหน้านี้ไม่ได้ส่ง) */}
+        {/* พนักงานประจำสาขา — backend บังคับให้เห็นเฉพาะสาขาในชุดของตัวเองอยู่แล้ว
+            กัน role="admin" ไว้ด้วย เพราะหน้าเหล่านี้อ่านรายชื่อสาขาแบบของพนักงาน */}
         <Route
           path="/dashboard"
+          element={
+            <RequireRole role="admin">
+              <AdminHomePage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/dashboard/:stationId"
           element={
             <RequireRole role="admin">
               <DashboardPage />
@@ -42,10 +50,18 @@ function App() {
           }
         />
         <Route
+          path="/dashboard/:stationId/locker"
+          element={
+            <RequireRole role="admin">
+              <AdminLockerPage />
+            </RequireRole>
+          }
+        />
+        <Route
           path="/locker"
           element={
             <RequireRole role="admin">
-              <LockerPage />
+              <Navigate to="/dashboard" replace />
             </RequireRole>
           }
         />

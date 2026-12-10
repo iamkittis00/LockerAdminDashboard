@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Clock, Settings as SettingsIcon, LogOut } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import { clearSession } from "../api/client";
 import LockerOverview from "../components/LockerOverview";
@@ -9,12 +9,15 @@ import ChangePasswordModal from "../components/ChangePasswordModal";
 import MobileNav from "../components/mobile/MobileNav";
 import HistoryList from "../components/mobile/HistoryList";
 import SettingsView from "../components/mobile/SettingsView";
+import StationSwitcher from "../components/StationSwitcher";
 import useIsMobile from "../hooks/useIsMobile";
-import { fetchStations } from "../api/stations";
+import useAdminStation from "../hooks/useAdminStation";
 
 // หน้าหลักของพนักงานประจำสาขา
 function DashboardPage() {
   const navigate = useNavigate();
+  const { stationId } = useParams();
+  const { station, openStations, isValidId } = useAdminStation(stationId);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   // ล็อกอินครั้งแรก -> เปิด modal ตั้งรหัสใหม่ตั้งแต่ render แรก
@@ -29,25 +32,16 @@ function DashboardPage() {
 
   const isMobile = useIsMobile();
   const [mobileView, setMobileView] = useState("lockers");
-  const [stationName, setStationName] = useState("");
+  const stationName = station?.station_name || "";
+  const lockerPath = `/dashboard/${stationId}/locker`;
 
-  // ชื่อสาขาใช้แค่หัวเพจ/หน้าตั้งค่าของมุมมองมือถือ — admin ได้เฉพาะสาขาตัวเองอยู่แล้ว
-  useEffect(() => {
-    if (!isMobile) return undefined;
-    let cancelled = false;
-    (async () => {
-      try {
-        const result = await fetchStations();
-        const own = (result.data || [])[0];
-        if (!cancelled && own) setStationName(own.station_name || "");
-      } catch (error) {
-        console.error("Error fetching station:", error);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isMobile]);
+  const switcher = (
+    <StationSwitcher
+      stations={openStations}
+      currentId={stationId}
+      onSelect={(id) => navigate(`/dashboard/${id}`)}
+    />
+  );
 
   const passwordModal = isPasswordOpen && (
     <ChangePasswordModal
@@ -59,6 +53,8 @@ function DashboardPage() {
       }}
     />
   );
+
+  if (!isValidId) return null;
 
   // มุมมองแอปมือถือ: เมนูล่าง + หน้าย่อย (จอใหญ่ใช้หน้าเดิมด้านล่างทั้งหมด)
   if (isMobile) {
@@ -74,11 +70,12 @@ function DashboardPage() {
               <p className="text-[13px] text-slate-500 mt-0.5">
                 เปิด-ปิดตู้ และตรวจสอบสถานะการใช้งาน
               </p>
+              {openStations.length > 1 && <div className="mt-3">{switcher}</div>}
             </div>
-            <LockerOverview />
+            <LockerOverview stationId={stationId} lockerPath={lockerPath} />
           </>
         )}
-        {mobileView === "history" && <HistoryList stationName={stationName} />}
+        {mobileView === "history" && <HistoryList stationId={stationId} stationName={stationName} />}
         {mobileView === "settings" && (
           <SettingsView
             username={sessionStorage.getItem("username")}
@@ -103,7 +100,8 @@ function DashboardPage() {
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">จัดการล็อกเกอร์</h1>
             <p className="text-sm text-slate-500 mt-1">เปิด-ปิดตู้ และตรวจสอบสถานะการใช้งาน</p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {switcher}
             <button
               onClick={() => setIsHistoryOpen(true)}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-white border border-transparent hover:border-slate-200 transition-colors"
@@ -128,12 +126,14 @@ function DashboardPage() {
           </div>
         </div>
 
-        <LockerOverview />
+        <LockerOverview stationId={stationId} lockerPath={lockerPath} />
       </div>
 
       {passwordModal}
 
-      {isHistoryOpen && <HistoryModal onClose={() => setIsHistoryOpen(false)} />}
+      {isHistoryOpen && (
+        <HistoryModal stationId={stationId} onClose={() => setIsHistoryOpen(false)} />
+      )}
     </div>
   );
 }

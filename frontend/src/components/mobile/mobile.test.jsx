@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { attachDurations, formatDateTimeShortBE, formatDuration, formatDayLabel } from "./format";
 import HistoryList from "./HistoryList";
 import DashboardPage from "../../pages/DashboardPage";
@@ -41,7 +41,7 @@ beforeEach(() => {
     forceMobile();
     sessionStorage.clear();
     sessionStorage.setItem("username", "test");
-    fetchStations.mockResolvedValue({ data: [{ station_id: 1, station_name: "Rama 9 Hotel" }] });
+    fetchStations.mockResolvedValue({ data: [{ station_id: 1, station_name: "Rama 9 Hotel", status: 1 }] });
 });
 
 afterEach(() => {
@@ -139,8 +139,28 @@ describe("HistoryList (มือถือ)", () => {
 
 describe("DashboardPage บนมือถือ", () => {
     function renderDash() {
-        return render(<MemoryRouter><DashboardPage /></MemoryRouter>);
+        return render(
+            <MemoryRouter initialEntries={["/dashboard/1"]}>
+                <Routes>
+                    <Route path="/dashboard/:stationId" element={<DashboardPage />} />
+                </Routes>
+            </MemoryRouter>
+        );
     }
+
+    it("พนักงานหลายสาขาเห็นตัวสลับสาขาใต้หัวหน้าจอ", async () => {
+        fetchLockers.mockResolvedValue([]);
+        fetchStations.mockResolvedValue({
+            data: [
+                { station_id: 1, station_name: "Rama 9 Hotel", status: 1 },
+                { station_id: 2, station_name: "Silom Hotel", status: 1 },
+            ],
+        });
+        renderDash();
+        expect(await screen.findByRole("heading", { name: "Rama 9 Hotel" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Rama 9 Hotel/ })).toHaveAttribute("aria-haspopup", "listbox");
+        expect(fetchLockers).toHaveBeenCalledWith("1");
+    });
 
     it("มีเมนูล่าง และไม่มีปุ่มแถวบนแบบจอคอม", async () => {
         fetchLockers.mockResolvedValue([]);
