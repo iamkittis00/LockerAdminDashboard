@@ -3,7 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import LockerBox from "../components/lockerBox";
 
 // การตรวจสิทธิ์ทำที่ <RequireRole> ระดับ route แล้ว (ดู App.jsx)
-function LockerPage({ stationId = null, backPath = '/dashboard' }) {
+function LockerPage({ stationId = null, backPath = "/dashboard" }) {
   const navigate = useNavigate();
 
   return (
