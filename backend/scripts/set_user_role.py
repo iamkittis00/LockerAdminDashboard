@@ -9,7 +9,9 @@
 
 กฎของระบบ:
 - role='admin' ต้องมี station_id เสมอ (ไม่งั้นล็อกอินไม่ได้ ระบบจะปฏิเสธเพื่อความปลอดภัย)
-- role='ceo'   ไม่ต้องมี station_id (ดูได้ทุกสาขาอยู่แล้ว)
+- role='ceo'   ไม่ต้องมี station_id (ดูได้ทุกสาขาอยู่แล้ว) และชุดสาขาใน user_stations จะถูกล้าง
+- สิทธิ์เข้าสาขาของ admin ดูจากตาราง user_stations ใส่ --station-id = ชุดสาขาที่ดูแลถูกแทนด้วยสาขานี้สาขาเดียว
+  (เพิ่มสาขาอื่นทีหลังได้ที่หน้าเว็บของผู้บริหาร)
 - เปลี่ยน username แล้ว token เดิมใช้ไม่ได้ทันที ต้องล็อกอินใหม่ (ตั้งใจให้เป็นแบบนั้น)
 """
 
@@ -104,7 +106,8 @@ def main():
             new_station = target["station_id"]
 
         # admin ที่ไม่มีสาขา = ล็อกอินไม่ได้ (ระบบ fail closed) กันไว้ตั้งแต่ตรงนี้เลย
-        if new_role == "admin" and new_station is None:
+        role_key = (new_role or "").strip().lower()
+        if role_key == "admin" and new_station is None:
             print("❌ role=admin ต้องมี station_id ด้วย เพิ่ม --station-id <เลขสาขา>", file=sys.stderr)
             sys.exit(1)
 
@@ -118,6 +121,22 @@ def main():
             "UPDATE users SET username=%s, role=%s, station_id=%s WHERE user_id=%s",
             (new_username, new_role, new_station, target["user_id"]),
         )
+        if role_key == "admin":
+            was_admin = (target["role"] or "").strip().lower() == "admin"
+            cursor.execute(
+                "SELECT station_id FROM user_stations WHERE user_id=%s ORDER BY station_id",
+                (target["user_id"],),
+            )
+            memberships = [r["station_id"] for r in cursor.fetchall()]
+            if args.station_id is not None or not was_admin or not memberships:
+                cursor.execute("DELETE FROM user_stations WHERE user_id=%s", (target["user_id"],))
+                cursor.execute(
+                    "INSERT INTO user_stations (user_id, station_id) VALUES (%s, %s)",
+                    (target["user_id"], new_station),
+                )
+                memberships = [new_station]
+        elif role_key == "ceo":
+            cursor.execute("DELETE FROM user_stations WHERE user_id=%s", (target["user_id"],))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -132,6 +151,8 @@ def main():
     print(f"   role       : {target['role'] or '-'}  ->  {new_role}")
     print(f"   station_id : {target['station_id'] if target['station_id'] is not None else '-'}"
           f"  ->  {new_station if new_station is not None else '-'}")
+    if role_key == "admin":
+        print(f"   สาขาที่ดูแล : {', '.join(str(m) for m in memberships)}")
     print("=" * 50)
     print("⚠️  บัญชีนี้ต้องล็อกอินใหม่ 1 ครั้ง สิทธิ์ถึงจะมีผล")
 
