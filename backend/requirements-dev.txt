@@ -1,4 +1,3 @@
-# ใช้เฉพาะตอนรันเทสต์ ไม่ต้องติดตั้งบนเซิร์ฟเวอร์
 -r requirements.txt
-pytest
-httpx
+pytest==8.3.5
+httpx==0.28.1
