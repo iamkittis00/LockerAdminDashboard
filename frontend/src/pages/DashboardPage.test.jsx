@@ -136,6 +136,7 @@ describe("DashboardPage — เปลี่ยนรหัสผ่าน", () =
 
         expect(changePassword).toHaveBeenCalledTimes(1);
         resolveChange({ status: "success" });
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/"), { timeout: 2000 });
     });
 
     it("บังคับเปิด modal เปลี่ยนรหัสผ่านทันทีตอน login ครั้งแรก และซ่อนปุ่มปิด", async () => {
