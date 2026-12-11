@@ -1,5 +1,5 @@
 from fastapi import FastAPI, HTTPException, Depends, Request
-from typing import Optional
+from typing import List, Optional
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, Field, model_validator
@@ -144,7 +144,7 @@ ALLOWED_ROLES = (ROLE_ADMIN, ROLE_CEO)
 # ห้ามเขียนค่านอกลิสต์ — MySQL โยน Data truncated (เคยพังจริงเพราะเขียน 'UNLOCK')
 ACTION_WEB_UNLOCK = "web_unlock"
 
-def load_admin_stations(cursor, user_id: int) -> list[dict]:
+def load_admin_stations(cursor, user_id: int) -> List[dict]:
     cursor.execute(
         "SELECT us.station_id, s.status FROM user_stations us "
         "JOIN stations s ON s.station_id = us.station_id "
@@ -153,10 +153,10 @@ def load_admin_stations(cursor, user_id: int) -> list[dict]:
     )
     return [{"station_id": int(r["station_id"]), "status": r["status"]} for r in cursor.fetchall()]
 
-def open_ids(stations: list[dict]) -> list[int]:
+def open_ids(stations: List[dict]) -> List[int]:
     return [s["station_id"] for s in stations if s["status"] is not None and int(s["status"]) == 1]
 
-def primary_station_id(stations: list[dict]) -> Optional[int]:
+def primary_station_id(stations: List[dict]) -> Optional[int]:
     opened = open_ids(stations)
     if opened:
         return min(opened)
@@ -494,7 +494,7 @@ class StaffCreate(AcceptsSingleStationId):
     username: str = Field(min_length=3, max_length=50)
     fullname: str = Field(min_length=1, max_length=150)
     phone: str = Field(min_length=1, max_length=20)
-    station_ids: list[int] = Field(min_length=1)
+    station_ids: List[int] = Field(min_length=1)
 
 class StationUpdate(BaseModel):
     # ตรงกับคอลัมน์จริง: station_name varchar(100) NOT NULL, location varchar(255) NULL
@@ -504,7 +504,7 @@ class StationUpdate(BaseModel):
 class StaffUpdate(AcceptsSingleStationId):
     fullname: Optional[str] = Field(default=None, max_length=150)
     phone: Optional[str] = Field(default=None, max_length=20)
-    station_ids: Optional[list[int]] = None
+    station_ids: Optional[List[int]] = None
     is_active: Optional[bool] = None
 
 # ==========================================
@@ -951,13 +951,13 @@ def _fetch_staff_row(cursor, user_id: int):
     )
     return cursor.fetchone()
 
-def require_staff_manageable(cursor, user_id: int) -> list[dict]:
+def require_staff_manageable(cursor, user_id: int) -> List[dict]:
     stations = load_admin_stations(cursor, user_id)
     if stations and not open_ids(stations):
         raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
     return stations
 
-def check_requested_stations(cursor, requested: list[int], current_ids: list[int]) -> list[int]:
+def check_requested_stations(cursor, requested: List[int], current_ids: List[int]) -> List[int]:
     wanted = list(dict.fromkeys(int(s) for s in requested))
     if not wanted:
         return []
@@ -974,7 +974,7 @@ def check_requested_stations(cursor, requested: list[int], current_ids: list[int
         raise HTTPException(status_code=403, detail=STATION_CLOSED_DETAIL)
     return opened
 
-def set_user_stations(cursor, user_id: int, station_ids: list[int]) -> None:
+def set_user_stations(cursor, user_id: int, station_ids: List[int]) -> None:
     wanted = sorted(set(int(s) for s in station_ids))
     if not wanted:
         raise ValueError("station_ids must not be empty")
